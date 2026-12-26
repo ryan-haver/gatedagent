@@ -1,0 +1,42 @@
+[Unit]
+Description=GatedAgent Direct-TLS FIDO2 Approval Portal (%i)
+After=network-online.target rqlite.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=enclave-portal
+Group=enclave-portal
+EnvironmentFile=/etc/gatedagent/portal.env
+ExecStart=/opt/gatedagent/bin/gatedagent portal \
+  --policy /etc/gatedagent/policy.json \
+  --peer-kid ${ENCLAVE_PEER_KID} \
+  --rqlite-url ${RQLITE_URL} \
+  --rqlite-ca /etc/gatedagent/rqlite/ca.crt \
+  --rqlite-cert /etc/gatedagent/rqlite/client.crt \
+  --rqlite-key /etc/gatedagent/rqlite/client.key \
+  --bind ${PORTAL_BIND} \
+  --port 443 \
+  --tls-cert /etc/gatedagent/portal/portal.crt \
+  --tls-key /etc/gatedagent/portal/portal.key \
+  --cert-spool-path /var/lib/enclave-cert-spool/portal.crt \
+  --receipt-key /etc/gatedagent/portal/receipt.key \
+  --broker-token-file /etc/gatedagent/portal/broker.token \
+  --oidc-config /etc/gatedagent/oidc.json \
+  --hubs-config /etc/gatedagent/hubs.json \
+  --hub-cert /etc/gatedagent/portal/hub-client.crt \
+  --hub-key /etc/gatedagent/portal/hub-client.key \
+  --hub-ca /etc/gatedagent/ca.crt \
+  --require-ntp-sync
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/gatedagent /var/lib/enclave-cert-spool
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

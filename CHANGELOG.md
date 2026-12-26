@@ -1,0 +1,27 @@
+# Changelog
+
+All notable changes to GatedAgent will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [1.0.0] - 2026-12-25
+
+### Added
+- **Multi-Enclave FIDO2 Passkey Approval Plane (`enclave_approval`):**
+  - Sovereign 3-voter `rqlite` Raft consensus backend and single-node SQLite quickstart mode.
+  - Direct-TLS WebAuthn User-Verified (`UV=true`) passkey portal with OIDC PKCE session login and zero-downtime `SSLContext` hot-reload.
+  - Compiled non-overridable policy security floors (`enclave-policy/v1`) supporting primary single-stage and isolated two-stage enclaves with custom action registries.
+  - Multi-hub async/threaded synchronization (`hub_sync`), dripping-hub `read1` watchdog, `EstateTrackerDB` fork detection, fail-safe denial precedence, and clock-gate with denial exemption.
+  - Broker claim & idempotent execution SDK (`broker_claim`) and config-driven zero-SSH per-peer CSR ACME certificate publisher (`cert_renew`).
+- **Zero-Signing-Key Multi-Enclave Relay Hub (`gatedagent_hub`):**
+  - Strict mTLS CN-bound SQLite WAL durable mailbox holding zero signing keys, with configurable primary enclave ID, admin CN, and bounded 1.5 MiB pagination.
+- **Universal HITL Change Sessions (`hitl_core`, `hitl_ledger`, `hitl_gatekeeper`, `hitl_mcp_proxy`, `hitl_worker_sdk`):**
+  - Ordered multi-step change sessions (`change_propose`, `change_run_step`, `change_amend`, `change_cancel`), config-driven 3-ring target protection tiers, standalone `SO_PEERCRED` Unix-socket ledger RPC service, MCP proxy, and offline worker verifier SDK.
+- **AI Agent Integrations & Skills:**
+  - Hermes Agent OOB approval plugin and framework-agnostic `OOBApprovalClient` (`hermes_oob_approvals`).
+  - Portable Agent Skills (`skills/gatedagent-setup/SKILL.md` and `skills/gatedagent-approvals/SKILL.md`) enabling AI agents to install, configure, verify, and operate GatedAgent automatically.
+- **Automated Provisioning & Deployment:**
+  - `gatedagent init` PKI/mTLS/policy/compose/systemd generator and `gatedagent doctor` health/security verifier.
+  - Automated Linux/macOS (`deploy/install.sh`), Windows (`deploy/install.ps1`), Docker Compose quickstart & HA stacks, and hardened systemd unit templates.
+  - Public hygiene & leak scanner (`scripts/check_public_hygiene.py`) and GitHub Actions CI.

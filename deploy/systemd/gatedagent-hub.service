@@ -1,0 +1,28 @@
+[Unit]
+Description=GatedAgent Zero-Signing-Key mTLS Approval Hub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=gatedagent-hub
+Group=gatedagent-hub
+EnvironmentFile=/etc/gatedagent-hub/hub.env
+ExecStart=/opt/gatedagent/bin/gatedagent-hub \
+  --bind ${APPROVAL_HUB_BIND} \
+  --port ${APPROVAL_HUB_PORT} \
+  --db /var/lib/gatedagent-hub/hub.db \
+  --server-cert /etc/gatedagent-hub/tls/server.crt \
+  --server-key /etc/gatedagent-hub/tls/server.key \
+  --ca-cert /etc/gatedagent-hub/tls/ca.crt \
+  --primary-enclave ${APPROVAL_HUB_PRIMARY_ENCLAVE}
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/gatedagent-hub
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

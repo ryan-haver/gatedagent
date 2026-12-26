@@ -1,0 +1,94 @@
+# GatedAgent Full-HA Reference Stack (3-Voter rqlite Raft Quorum + 2 Independent Zero-Signing-Key Hubs)
+# Uses official upstream rqlite/rqlite (MIT) images alongside GatedAgent peers & hubs.
+#
+# Usage:
+#   docker compose -f deploy/docker-compose.ha.yml up --build -d
+
+services:
+  init:
+    image: gatedagent:local
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    user: "10001:10001"
+    volumes:
+      - ha_config:/config
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        if [ ! -f /config/manifest.json ]; then
+          gatedagent init \
+            --out /config \
+            --enclave primary \
+            --domain "${GATEDAGENT_DOMAIN:-approve.localhost.test}" \
+            --admin "${GATEDAGENT_ADMIN:-admin}" \
+            --peers 3 \
+            --hubs 2 \
+            --hub-host hub-1 \
+            --hub-base-port 8446 \
+            --force
+          python -c "import json,pathlib; p=pathlib.Path('/config/hubs.json'); d=json.loads(p.read_text()); d['hubs'][0]['endpoints']=['https://hub-1:8446']; d['hubs'][0]['tls_server_hostname']='hub-1'; d['hubs'][1]['endpoints']=['https://hub-2:8447']; d['hubs'][1]['tls_server_hostname']='hub-2'; p.write_text(json.dumps(d,indent=2)+'\n')"
+        fi
+        gatedagent doctor --dir /config
+
+  rqlite-1:
+    image: rqlite/rqlite:8.36.5
+    command: ["-node-id", "1", "-http-addr", "0.0.0.0:4001", "-raft-addr", "rqlite-1:4002", "-bootstrap-expect", "3", "-join", "rqlite-1:4002,rqlite-2:4002,rqlite-3:4002"]
+    volumes: ["rqlite_1:/rqlite/file"]
+    restart: unless-stopped
+
+  rqlite-2:
+    image: rqlite/rqlite:8.36.5
+    command: ["-node-id", "2", "-http-addr", "0.0.0.0:4001", "-raft-addr", "rqlite-2:4002", "-bootstrap-expect", "3", "-join", "rqlite-1:4002,rqlite-2:4002,rqlite-3:4002"]
+    volumes: ["rqlite_2:/rqlite/file"]
+    restart: unless-stopped
+
+  rqlite-3:
+    image: rqlite/rqlite:8.36.5
+    command: ["-node-id", "3", "-http-addr", "0.0.0.0:4001", "-raft-addr", "rqlite-3:4002", "-bootstrap-expect", "3", "-join", "rqlite-1:4002,rqlite-2:4002,rqlite-3:4002"]
+    volumes: ["rqlite_3:/rqlite/file"]
+    restart: unless-stopped
+
+  hub-1:
+    image: gatedagent:local
+    depends_on: { init: { condition: service_completed_successfully } }
+    user: "10001:10001"
+    entrypoint: ["gatedagent-hub"]
+    command: ["--bind", "0.0.0.0", "--allow-wildcard", "--port", "8446", "--db", "/data/hub.db", "--server-cert", "/config/hubs/hub-1/server.crt", "--server-key", "/config/hubs/hub-1/server.key", "--ca-cert", "/config/hubs/hub-1/ca.crt", "--primary-enclave", "primary"]
+    volumes: ["ha_config:/config:ro", "ha_hub1:/data"]
+    restart: unless-stopped
+
+  hub-2:
+    image: gatedagent:local
+    depends_on: { init: { condition: service_completed_successfully } }
+    user: "10001:10001"
+    entrypoint: ["gatedagent-hub"]
+    command: ["--bind", "0.0.0.0", "--allow-wildcard", "--port", "8447", "--db", "/data/hub.db", "--server-cert", "/config/hubs/hub-2/server.crt", "--server-key", "/config/hubs/hub-2/server.key", "--ca-cert", "/config/hubs/hub-2/ca.crt", "--primary-enclave", "primary"]
+    volumes: ["ha_config:/config:ro", "ha_hub2:/data"]
+    restart: unless-stopped
+
+  portal-p1:
+    image: gatedagent:local
+    depends_on: { init: { condition: service_completed_successfully }, rqlite-1: { condition: service_started }, hub-1: { condition: service_started } }
+    user: "10001:10001"
+    command: ["portal", "--policy", "/config/policies/primary.json", "--peer-kid", "primary-p1", "--rqlite-url", "http://rqlite-1:4001", "--tracker-db", "/data/tracker.db", "--bind", "0.0.0.0", "--port", "8443", "--tls-cert", "/config/peers/primary-p1/portal.crt", "--tls-key", "/config/peers/primary-p1/portal.key", "--receipt-key", "/config/peers/primary-p1/receipt.key", "--broker-token-file", "/config/tokens/primary/broker.token", "--bootstrap-token-file", "/config/tokens/primary/bootstrap.token", "--hubs-config", "/config/hubs.json", "--hub-cert", "/config/peers/primary-p1/hub-client.crt", "--hub-key", "/config/peers/primary-p1/hub-client.key", "--hub-ca", "/config/peers/primary-p1/ca.crt"]
+    ports: ["127.0.0.1:8443:8443"]
+    volumes: ["ha_config:/config:ro", "ha_tracker:/data"]
+    restart: unless-stopped
+
+  hub-sync-p1:
+    image: gatedagent:local
+    depends_on: { portal-p1: { condition: service_started } }
+    user: "10001:10001"
+    command: ["hub-sync", "--policy", "/config/policies/primary.json", "--peer-kid", "primary-p1", "--rqlite-url", "http://rqlite-1:4001", "--tracker-db", "/data/tracker.db", "--policies-dir", "/config/policies", "--hubs-config", "/config/hubs.json", "--client-cert", "/config/peers/primary-p1/hub-client.crt", "--client-key", "/config/peers/primary-p1/hub-client.key", "--ca-cert", "/config/peers/primary-p1/ca.crt", "--event-key", "/config/peers/primary-p1/event.key", "--event-kid", "primary-p1", "--interval", "5"]
+    volumes: ["ha_config:/config:ro", "ha_tracker:/data"]
+    restart: unless-stopped
+
+volumes:
+  ha_config:
+  rqlite_1:
+  rqlite_2:
+  rqlite_3:
+  ha_hub1:
+  ha_hub2:
+  ha_tracker:

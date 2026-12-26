@@ -1,0 +1,89 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gatedagent"
+version = "1.0.0"
+description = "Zero-trust multi-enclave FIDO2 passkey approval plane, zero-signing-key relay hub, and HITL change-session framework for infrastructure and AI agents."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"]
+requires-python = ">=3.11"
+authors = [
+    { name = "GatedAgent Contributors" },
+]
+keywords = [
+    "hitl",
+    "webauthn",
+    "fido2",
+    "passkey",
+    "zero-trust",
+    "approvals",
+    "ai-agents",
+    "mcp",
+    "rqlite",
+    "mtls",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: System Administrators",
+    "Intended Audience :: Developers",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security :: Cryptography",
+    "Topic :: System :: Systems Administration",
+]
+dependencies = [
+    "cryptography>=42.0.0",
+    "webauthn>=2.0.0",
+]
+
+[project.optional-dependencies]
+yaml = [
+    "PyYAML>=6.0",
+]
+dev = [
+    "pytest>=8.0",
+    "coverage>=7.0",
+    "PyYAML>=6.0",
+]
+
+[project.scripts]
+gatedagent = "enclave_approval.cli:main"
+gatedagent-hub = "gatedagent_hub.hub:main"
+gatedagent-cert-renew = "enclave_approval.cert_renew:main"
+gatedagent-claim = "enclave_approval.broker_claim:main"
+hitl = "hitl_core.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/ryan-haver/gatedagent"
+Documentation = "https://github.com/ryan-haver/gatedagent/tree/main/docs"
+Repository = "https://github.com/ryan-haver/gatedagent"
+Issues = "https://github.com/ryan-haver/gatedagent/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = [
+    "enclave_approval*",
+    "gatedagent_hub*",
+    "hitl_core*",
+    "hitl_ledger*",
+    "hitl_gatekeeper*",
+    "hitl_mcp_proxy*",
+    "hitl_worker_sdk*",
+    "hermes_oob_approvals*",
+]
+
+[tool.setuptools.package-data]
+enclave_approval = ["static/*"]
+hermes_oob_approvals = ["plugin.yaml", "install.sh"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

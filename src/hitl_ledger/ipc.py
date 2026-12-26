@@ -1,0 +1,146 @@
+"""SO_PEERCRED-authenticated local Unix domain socket JSON-RPC helper."""
+
+from __future__ import annotations
+
+import json
+import os
+import pwd
+import socket
+import struct
+import threading
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Set
+
+SO_PEERCRED = getattr(socket, "SO_PEERCRED", 17)
+
+
+def get_peer_uid(conn: socket.socket) -> int:
+    creds = conn.getsockopt(socket.SOL_SOCKET, SO_PEERCRED, struct.calcsize("3i"))
+    _pid, uid, _gid = struct.unpack("3i", creds)
+    return uid
+
+
+def uid_for_user(username: str) -> int:
+    return pwd.getpwnam(username).pw_uid
+
+
+def serve_unix_rpc(
+    sock_path: str | Path,
+    allowed_caller_user: Optional[str],
+    handler: Callable[..., Dict[str, Any]],
+    *,
+    method_acl: Optional[Mapping[str, Iterable[str]]] = None,
+    pass_peer_user: bool = False,
+) -> None:
+    """Serve JSON-RPC over a local Unix socket with SO_PEERCRED per-method UID ACLs."""
+    path = Path(sock_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        path.unlink()
+
+    uid_to_user: Dict[int, str] = {}
+    default_allowed_uids: Set[int] = set()
+    if allowed_caller_user:
+        u = uid_for_user(allowed_caller_user)
+        default_allowed_uids.add(u)
+        uid_to_user[u] = allowed_caller_user
+
+    method_allowed_uids: Dict[str, Set[int]] = {}
+    if method_acl:
+        for meth, users in method_acl.items():
+            uids: Set[int] = set()
+            for uname in users:
+                try:
+                    uid = uid_for_user(uname)
+                    uids.add(uid)
+                    uid_to_user[uid] = uname
+                except KeyError:
+                    continue
+            method_allowed_uids[str(meth)] = uids
+
+    all_known_uids = set(uid_to_user.keys())
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(str(path))
+    os.chmod(str(path), 0o660)
+    srv.listen(32)
+
+    def _handle(conn: socket.socket) -> None:
+        try:
+            peer_uid = get_peer_uid(conn)
+            if peer_uid not in all_known_uids:
+                resp = {"ok": False, "code": "PEERCRED_DENIED", "error": f"Unauthorized peer UID {peer_uid}"}
+                conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+                return
+            chunks = []
+            while True:
+                data = conn.recv(65536)
+                if not data:
+                    break
+                chunks.append(data)
+                if b"\n" in data:
+                    break
+            raw = b"".join(chunks).decode("utf-8").strip()
+            if not raw:
+                return
+            req = json.loads(raw)
+            method = str(req.get("method", ""))
+            params = req.get("params") if isinstance(req.get("params"), dict) else {}
+
+            if method_acl is not None:
+                allowed = method_allowed_uids.get(method)
+                if allowed is None:
+                    allowed = default_allowed_uids
+                if peer_uid not in allowed:
+                    resp = {
+                        "ok": False,
+                        "code": "PEERCRED_METHOD_DENIED",
+                        "error": f"UID {peer_uid} not allowed for method {method}",
+                    }
+                    conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+                    return
+            elif peer_uid not in default_allowed_uids:
+                resp = {"ok": False, "code": "PEERCRED_DENIED", "error": f"Unauthorized peer UID {peer_uid}"}
+                conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+                return
+
+            if pass_peer_user:
+                res = handler(method, params, uid_to_user.get(peer_uid, str(peer_uid)))
+            else:
+                res = handler(method, params)
+            conn.sendall((json.dumps(res, default=str) + "\n").encode("utf-8"))
+        except Exception as exc:
+            try:
+                conn.sendall((json.dumps({"ok": False, "code": "WORKER_ERROR", "error": str(exc)}) + "\n").encode("utf-8"))
+            except Exception:
+                pass
+        finally:
+            conn.close()
+
+    while True:
+        conn, _ = srv.accept()
+        threading.Thread(target=_handle, args=(conn,), daemon=True).start()
+
+
+def call_unix_rpc(
+    sock_path: str | Path,
+    method: str,
+    params: Optional[Dict[str, Any]] = None,
+    timeout: float = 30.0,
+) -> Dict[str, Any]:
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    try:
+        s.connect(str(sock_path))
+        payload = json.dumps({"method": method, "params": params or {}}, default=str) + "\n"
+        s.sendall(payload.encode("utf-8"))
+        s.shutdown(socket.SHUT_WR)
+        buf = []
+        while True:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            buf.append(chunk)
+        raw = b"".join(buf).decode("utf-8").strip()
+        return json.loads(raw) if raw else {"ok": False, "code": "EMPTY_RESPONSE"}
+    finally:
+        s.close()

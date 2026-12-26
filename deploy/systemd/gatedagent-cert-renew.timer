@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily GatedAgent Zero-SSH Per-Peer CSR Renewal
+
+[Timer]
+OnCalendar=*-*-* 03:15:00
+RandomizedDelaySec=1800
+Persistent=true
+
+[Install]
+WantedBy=timers.target

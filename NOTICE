@@ -1,0 +1,10 @@
+GatedAgent
+Copyright 2026 GatedAgent Contributors
+
+This product includes software developed by the GatedAgent Contributors
+under the Apache License, Version 2.0.
+
+GatedAgent relies on and integrates with open-source libraries and
+optional external infrastructure components listed in THIRD_PARTY_NOTICES.md.
+None of those upstream projects are claimed as original work of GatedAgent;
+all copyrights and trademarks belong to their respective owners.

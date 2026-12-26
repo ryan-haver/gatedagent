@@ -1,0 +1,35 @@
+[Unit]
+Description=GatedAgent Multi-Hub Sync & Stage-2 Daemon (%i)
+After=network-online.target rqlite.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=enclave-sync
+Group=enclave-sync
+EnvironmentFile=/etc/gatedagent/sync.env
+ExecStart=/opt/gatedagent/bin/gatedagent hub-sync \
+  --policy /etc/gatedagent/policy.json \
+  --peer-kid ${ENCLAVE_PEER_KID} \
+  --rqlite-url ${RQLITE_URL} \
+  --rqlite-ca /etc/gatedagent/rqlite/ca.crt \
+  --rqlite-cert /etc/gatedagent/rqlite/client.crt \
+  --rqlite-key /etc/gatedagent/rqlite/client.key \
+  --hubs-config /etc/gatedagent/hubs.json \
+  --client-cert /etc/gatedagent/sync/hub-client.crt \
+  --client-key /etc/gatedagent/sync/hub-client.key \
+  --ca-cert /etc/gatedagent/ca.crt \
+  --event-key /etc/gatedagent/sync/event.key \
+  --event-kid ${ENCLAVE_PEER_KID} \
+  --cert-spool-path /var/lib/enclave-cert-spool/portal.crt \
+  --require-ntp-sync
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/gatedagent /var/lib/enclave-cert-spool
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

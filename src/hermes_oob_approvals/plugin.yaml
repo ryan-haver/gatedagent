@@ -1,0 +1,14 @@
+name: hermes-oob-approvals
+version: 2.0.0
+description: "Zero-trust Out-of-Band FIDO2 Passkey approval plugin for Hermes Agent (GatedAgent)"
+author: "GatedAgent Contributors"
+license: "Apache-2.0"
+default_config:
+  estate: primary
+  profile_role: admin
+  approve_base_url: "https://approve.example.com"
+  auto_wait_enabled: true
+  auto_wait_timeout: 180
+  post_approval_card: true
+  taint_lock_enabled: true
+  block_skill_manage: true

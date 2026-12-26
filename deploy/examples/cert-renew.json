@@ -1,0 +1,21 @@
+{
+  "shared_dir": "/var/lib/gatedagent-cert-renew",
+  "dns_provider": "cloudflare",
+  "dns_resolvers": "1.1.1.1:53",
+  "propagation_wait": "20s",
+  "email": "ops@example.com",
+  "renew_days": 30,
+  "env_file": "/etc/gatedagent/acme.env",
+  "publisher_cert": "/etc/gatedagent/pki/cert-publisher.crt",
+  "publisher_key": "/etc/gatedagent/pki/cert-publisher.key",
+  "ca_cert": "/etc/gatedagent/pki/ca.crt",
+  "peers": [
+    { "peer_kid": "primary-p1", "fqdn": "approve.example.com" },
+    { "peer_kid": "primary-p2", "fqdn": "approve.example.com" },
+    { "peer_kid": "primary-p3", "fqdn": "approve.example.com" }
+  ],
+  "hubs": [
+    { "hub_id": "hub-1", "host": "198.51.100.10", "port": 8446, "tls_server_hostname": "hub-1.example.com" },
+    { "hub_id": "hub-2", "host": "198.51.100.11", "port": 8446, "tls_server_hostname": "hub-2.example.com" }
+  ]
+}

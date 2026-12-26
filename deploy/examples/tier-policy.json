@@ -1,0 +1,11 @@
+{
+  "tier0_vmids": [100, 101, 999],
+  "prod_data_vmids": [112, 113, 115],
+  "managed_vmid_min": 150,
+  "managed_vmid_max": 197,
+  "managed_ip_cidr": "198.51.100.0/24",
+  "managed_octet_min": 150,
+  "managed_octet_max": 199,
+  "managed_pool_name": "enclave-managed",
+  "provisioned_tag": "hitl-provisioned"
+}
