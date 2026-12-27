@@ -4,23 +4,28 @@ from __future__ import annotations
 
 import json
 import os
-import pwd
+import sys
 import socket
 import struct
 import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Set
 
-SO_PEERCRED = getattr(socket, "SO_PEERCRED", 17)
+def _require_linux() -> None:
+    if sys.platform != "linux" or not hasattr(socket, "SO_PEERCRED"):
+        raise RuntimeError("GatedAgent ledger IPC requires Linux SO_PEERCRED")
 
 
 def get_peer_uid(conn: socket.socket) -> int:
-    creds = conn.getsockopt(socket.SOL_SOCKET, SO_PEERCRED, struct.calcsize("3i"))
+    _require_linux()
+    creds = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
     _pid, uid, _gid = struct.unpack("3i", creds)
     return uid
 
 
 def uid_for_user(username: str) -> int:
+    _require_linux()
+    import pwd
     return pwd.getpwnam(username).pw_uid
 
 
@@ -33,6 +38,7 @@ def serve_unix_rpc(
     pass_peer_user: bool = False,
 ) -> None:
     """Serve JSON-RPC over a local Unix socket with SO_PEERCRED per-method UID ACLs."""
+    _require_linux()
     path = Path(sock_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
@@ -127,6 +133,7 @@ def call_unix_rpc(
     params: Optional[Dict[str, Any]] = None,
     timeout: float = 30.0,
 ) -> Dict[str, Any]:
+    _require_linux()
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(timeout)
     try:

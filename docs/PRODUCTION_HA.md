@@ -1,4 +1,6 @@
-# Production Full-HA Deployment Guide
+# Production HA deployment and acceptance guide
+
+Use the [service roles and acceptance drills](OPERATIONS.md) before approving a rollout.
 
 For production environments requiring zero single points of failure across both the approval plane and multi-enclave escalation path, deploy:
 
@@ -21,7 +23,7 @@ For production environments requiring zero single points of failure across both 
 
 ## Containerized 3-Voter Reference Stack
 
-To evaluate the 3-voter `rqlite` + 2-hub topology locally with Docker:
+This lab demonstrates three database voters and two hubs. One portal and one sync worker both depend on the first voter endpoint. It has no application failover, uses lab-only shared configuration and uses HTTP for internal database traffic. Run the lab locally with Docker.
 ```bash
 docker compose -f deploy/docker-compose.ha.yml up --build -d
 curl -sk https://127.0.0.1:8443/healthz

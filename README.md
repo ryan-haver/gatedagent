@@ -38,11 +38,11 @@ Typical "approval" bolt-ons fall short:
 | Capability | What GatedAgent Provides |
 | :--- | :--- |
 | **True Out-of-Band FIDO2 Passkeys** | Every privileged approval requires a fresh, User-Verified (`UV=true`) WebAuthn passkey assertion cryptographically bound to the exact canonical action digest (`plan_id`, `params_sha256`, `policy_digest`, `stage`, `nonce`). OIDC (Pocket ID, Keycloak, Authentik, Okta, etc.) handles session login **only** and can never sign an approval. |
-| **Zero Keys Inside AI Agents** | Agent plugins (`hermes_oob_approvals`), Python clients (`OOBApprovalClient`), and MCP proxies (`hitl_mcp_proxy`) hold **zero** signing keys or execution credentials. |
+| **Zero Keys Inside AI Agents** | Agent plugins and Python clients use a scoped broker credential. Only isolated workers hold downstream credentials and worker signing keys. |
 | **Multi-Enclave Two-Stage Sovereignty** | Run one enclave or many isolated enclaves. Tenant enclaves enforce compiled, non-overridable two-stage floors (local owner Stage-1 tap → primary enclave Stage-2 tap) and **independently verify raw Stage-2 WebAuthn assertions** against pinned COSE keys—never blindly trusting a hub or relay. |
 | **Zero-Signing-Key Multi-Hub HA** | 3-voter `rqlite` Raft consensus per enclave + multiple independent shared-nothing mTLS hubs (`gatedagent-hub`) holding **zero** signing keys + optional dual blind TCP relays + zero-SSH per-peer CSR ACME certificate hot-reload. |
 | **Ordered AI Change Sessions (v2)** | Agents propose multi-step `1..N` bundles (`change_propose`), pause cleanly (`change_wait`), execute step-by-step (`change_run_step`) with read-only checks between steps, amend safely (`change_amend`), and emit offline-verifiable `.hitl.json` audit bundles (`hitl verify`). |
-| **Automated Setup & Agent Skills** | One-command `gatedagent init` PKI/mTLS/policy generator, `gatedagent doctor` verifier, Docker Compose Quickstart & 3-voter HA stacks, Linux/macOS/Windows installers, and portable `SKILL.md` Agent Skills. |
+| **Automated Setup & Agent Skills** | One-command `gatedagent init` PKI/mTLS/policy generator, `gatedagent doctor` verifier, Docker Compose Quickstart & 3-voter replication labs, Linux/macOS/Windows installers, and portable `SKILL.md` Agent Skills. |
 
 ---
 
@@ -94,9 +94,9 @@ curl -sk https://127.0.0.1:8443/healthz
 curl -sk https://127.0.0.1:8443/healthz/deep
 ```
 
-Open **`https://127.0.0.1:8443/`** in your browser to explore the WebAuthn portal. See the [operator guide](./docs/PORTAL.md) for request review, activity, audit events and passkey management.
+This checks service startup only. For a first sign-in, use the [OIDC lab configuration](./docs/QUICKSTART.md#first-sign-in) on the configured HTTPS hostname and port 443. See the [operator guide](./docs/PORTAL.md) for request review, activity, audit events and passkey management.
 
-To evaluate the **3-voter `rqlite` Raft + 2-hub HA topology** locally:
+To evaluate the **3-voter `rqlite` Raft + 2-hub replication lab** locally:
 ```bash
 docker compose -f deploy/docker-compose.ha.yml up --build -d
 ```
@@ -145,7 +145,9 @@ GatedAgent ships portable **Agent Skills** compatible with **Claude Code, Codex,
 
 ---
 
-## Gate Any Python AI Agent in 10 Lines
+## Integrate a Python agent
+
+Your platform team supplies the MCP broker endpoint and its approved tools. For an offline example and the boundaries between agent, gateway, portal and worker, see [Agent integration](./docs/AGENT_INTEGRATION.md).
 
 ```python
 from hermes_oob_approvals.client import OOBApprovalClient
@@ -188,10 +190,10 @@ For multi-step agent workflows (`change_propose` → human passkey tap → `chan
 | [`src/hitl_core/`](./src/hitl_core) | Universal HITL cryptographic core, canonical JSON, hard bounds, state machine, declarative 3-ring `TierPolicy`, and offline `.hitl.json` verifier (`hitl verify`) |
 | [`src/hitl_ledger/`](./src/hitl_ledger) | Multi-step change-session ledger and `SO_PEERCRED` Unix-socket RPC daemon |
 | [`src/hitl_gatekeeper/`](./src/hitl_gatekeeper) | Shadow policy evaluator for bounded Class-C envelopes |
-| [`src/hitl_mcp_proxy/`](./src/hitl_mcp_proxy) | Transparent MCP proxy for HITL-gated tools |
+| [`src/hitl_mcp_proxy/`](./src/hitl_mcp_proxy) | Downstream MCP adapter library for isolated workers |
 | [`src/hitl_worker_sdk/`](./src/hitl_worker_sdk) | Offline worker cryptographic receipt & WebAuthn verifier SDK |
 | [`src/hermes_oob_approvals/`](./src/hermes_oob_approvals) | Native Hermes Agent plugin + framework-agnostic Python `OOBApprovalClient` |
-| [`deploy/`](./deploy) | Hardened non-root Dockerfile, Quickstart & 3-voter HA Docker Compose stacks, `install.sh`, `install.ps1`, systemd unit templates, and example configs |
+| [`deploy/`](./deploy) | Hardened non-root Dockerfile, Quickstart & 3-voter Docker Compose labs, `install.sh`, `install.ps1`, systemd unit templates, and example configs |
 | [`skills/`](./skills) | Portable AI Agent Skills (`gatedagent-setup` and `gatedagent-approvals`) |
 | [`scripts/check_public_hygiene.py`](./scripts/check_public_hygiene.py) | Automated leak, secret, and hygiene scanner enforced in CI |
 
@@ -200,8 +202,9 @@ For multi-step agent workflows (`change_propose` → human passkey tap → `chan
 ## Documentation
 
 - [Quickstart Guide](./docs/QUICKSTART.md)
+- [Enterprise operations, recovery and release criteria](./docs/OPERATIONS.md)
 - [Architecture & Cryptographic Invariants](./docs/ARCHITECTURE.md)
-- [Production Full-HA Deployment Guide](./docs/PRODUCTION_HA.md)
+- [Production HA deployment and acceptance guide](./docs/PRODUCTION_HA.md)
 - [AI Agent & MCP Integration Guide](./docs/AGENT_INTEGRATION.md)
 - [Zero-CLI Passkey Onboarding & Recovery](./docs/ONBOARDING_AND_RECOVERY.md)
 - [Security Policy](./SECURITY.md) · [Contributing](./CONTRIBUTING.md) · [Changelog](./CHANGELOG.md)

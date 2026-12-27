@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "feature/**"]
   pull_request:
     branches: [main]
 
@@ -30,9 +30,54 @@ jobs:
           gatedagent init --out /tmp/eg-ci --domain approve.example.com --admin alice --tenant team-a:approve.team-a.example.com:bob --peers 3 --hubs 2
           gatedagent doctor --dir /tmp/eg-ci
 
+  portal-browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm install --no-save --no-package-lock playwright@1.56.1
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/portal_browser.cjs
+
+  deployment:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          test -x deploy/install.sh
+          test -x src/hermes_oob_approvals/install.sh
+          ./deploy/install.sh --prefix "$RUNNER_TEMP/ga" --init "$RUNNER_TEMP/demo"
+          src/hermes_oob_approvals/install.sh "$RUNNER_TEMP/plugins"
+          docker compose -f deploy/docker-compose.quickstart.yml config --quiet
+          docker compose -f deploy/docker-compose.ha.yml config --quiet
+          GATEDAGENT_PORT=443 GATEDAGENT_OIDC_FILE=/tmp/oidc.json docker compose -f deploy/docker-compose.quickstart.yml -f deploy/docker-compose.oidc.yml config --quiet
+          GATEDAGENT_PORT=443 GATEDAGENT_OIDC_FILE=/tmp/oidc.json docker compose -f deploy/docker-compose.ha.yml -f deploy/docker-compose.oidc.yml config --quiet
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - shell: pwsh
+        run: |
+          ./deploy/install.ps1 -Prefix "$env:RUNNER_TEMP/ga" -InitDir "$env:RUNNER_TEMP/demo"
+          ./tests/installer_failure.ps1
+
   docker-build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Build container image
-        run: docker build -f deploy/Dockerfile -t gatedagent:ci .
+        run: docker build -f deploy/Dockerfile -t gatedagent:local .
+      - name: Verify a clean lab reaches deep readiness
+        run: |
+          docker compose -f deploy/docker-compose.quickstart.yml up -d --no-build
+          curl -kfsS --retry 20 --retry-all-errors --retry-delay 4 --max-time 8 https://127.0.0.1:8443/healthz/deep
+      - if: failure()
+        run: docker compose -f deploy/docker-compose.quickstart.yml logs --tail 30
+      - if: always()
+        run: docker compose -f deploy/docker-compose.quickstart.yml down

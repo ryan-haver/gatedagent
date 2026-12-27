@@ -1879,6 +1879,7 @@ class LedgerStore:
                 con.close()
 
     def export_evidence_bundle(self, *, cs_id: str) -> Dict[str, Any]:
+        """Export a session and the full ledger-wide event chain. Restrict to estate auditors."""
         with self._lock:
             con = self._connect()
             try:
@@ -1890,6 +1891,9 @@ class LedgerStore:
                 atts = [json.loads(r["attestation_json"]) for r in con.execute("SELECT attestation_json FROM step_attempts WHERE cs_id=? AND attestation_json IS NOT NULL ORDER BY step ASC", (cs_id,)).fetchall()]
                 return {
                     "ok": True,
+                    "event_scope": "ledger_wide",
+                    "event_count": len(events),
+                    "session_event_count": sum(e["cs_id"] == cs_id for e in events),
                     "bundle": {
                         "format": "hitl.evidence.v2",
                         "cs_id": cs_id,

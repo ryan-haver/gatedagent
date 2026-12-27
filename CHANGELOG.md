@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Operational changes
+- Resolve exact approval links, separate session links, group decisions by viewer eligibility and load versioned details on selection.
+- Distinguish execution, reporting and readback. Broker callers that tracked reporting with `ok` must migrate to `reported`.
+- Add clock, relay and tracker readiness, hub capacity forecasts and nonzero sync exits for degraded or failed cycles.
+- Support local-only event retention and describe ledger-wide evidence scope.
+- Add an OIDC enrollment overlay, role-specific systemd configuration, Linux-only command diagnostics, and CI for browser, Windows and deployment paths.
+- Remove the unsupported game observation route. See [operations](docs/OPERATIONS.md) for migration and recovery.
+
 ### Added
 - Responsive approval inbox with expandable phone reviews, a separate activity view, enclave health, searchable audit events, guided passkey management and browser appearance settings.
 - Session-only `GET /api/audit` for the 100 most recent local events. Authenticated portal metadata now describes the deployed store and reviewer capabilities.

@@ -285,6 +285,8 @@ class BrokerClaimJournal:
         with self._connect() as con:
             existing = con.execute("SELECT * FROM broker_claims WHERE plan_id = ?", (plan_id,)).fetchone()
             if existing is not None:
+                if existing["state"] == "ABORTED_BEFORE_EXEC":
+                    raise BrokerClaimError(f"ABORTED_BEFORE_EXEC:VERIFY_AND_RETIRE_ORIGINAL_THEN_REPROPOSE:{plan_id}")
                 raise BrokerClaimError(f"PLAN_ALREADY_IN_LOCAL_JOURNAL:{plan_id}:{existing['state']}")
             con.execute(
                 """
@@ -434,9 +436,7 @@ class BrokerClaimJournal:
                     # Crashed before confirming /api/v1/claim locally: inspect server truth first.
                     srv = client.get_plan(pid)
                     if srv is None:
-                        self.mark_aborted_before_exec(plan_id=pid, claim_id=cid, reason="plan_not_found_on_reconcile")
-                        summary["aborted_before_exec"].append(pid)
-                        continue
+                        raise BrokerClaimError("PLAN_MISSING_REQUIRES_READBACK")
                     srv_state = str(srv.get("state", ""))
                     if srv_state == "EXECUTING" and str(srv.get("claim_id", "")) == cid:
                         reason = "broker_crash_after_claim_before_local_commit"
@@ -456,6 +456,8 @@ class BrokerClaimJournal:
                             reason=str(srv.get("terminal_reason") or "server_already_terminal"),
                         )
                         summary["replayed_reports"].append(pid)
+                    elif srv_state not in {"APPROVED_READY", "PENDING_PRIMARY", "PENDING_SECONDARY"}:
+                        raise BrokerClaimError("CLAIM_STATE_REQUIRES_READBACK")
                     else:
                         # Server is still APPROVED_READY / PENDING / etc.; execution NEVER started!
                         self.mark_aborted_before_exec(
@@ -493,25 +495,24 @@ class BrokerClaimJournal:
             claimed = client.claim_plan(plan_id=plan_id, claim_id=claim_id)
         except Exception as exc:
             # Verify whether claim actually landed on server before aborting local intent
-            try:
-                srv = client.get_plan(plan_id)
-                if srv is not None and srv.get("state") == "EXECUTING" and srv.get("claim_id") == claim_id:
-                    self._report_or_accept_terminal(
-                        client,
-                        plan_id=plan_id,
-                        claim_id=claim_id,
-                        outcome="OUTCOME_UNKNOWN",
-                        reason="claim_commit_ambiguous_network_error",
-                    )
-                else:
-                    self.mark_aborted_before_exec(
-                        plan_id=plan_id,
-                        claim_id=claim_id,
-                        reason=f"claim_rejected:{str(exc)[:40]}",
-                    )
-            except Exception:
-                # Leave as INTENT_RECORDED for next startup reconciliation
-                pass
+            srv = client.get_plan(plan_id)
+            if srv is not None and srv.get("state") == "EXECUTING" and srv.get("claim_id") == claim_id:
+                self._report_or_accept_terminal(
+                    client,
+                    plan_id=plan_id,
+                    claim_id=claim_id,
+                    outcome="OUTCOME_UNKNOWN",
+                    reason="claim_commit_ambiguous_network_error",
+                )
+            elif srv and srv.get("state") == "APPROVED_READY":
+                self.mark_aborted_before_exec(
+                    plan_id=plan_id, claim_id=claim_id,
+                    reason=f"claim_rejected:{type(exc).__name__}"[:64],
+                )
+                raise BrokerClaimError(
+                    f"ABORTED_BEFORE_EXEC:VERIFY_AND_RETIRE_ORIGINAL_THEN_REPROPOSE:{plan_id}"
+                ) from exc
+            # Other states require reconciliation. Never issue a second claim.
             raise
 
         if str(claimed.get("state", "")) != "EXECUTING" or str(claimed.get("claim_id", "")) != claim_id:
@@ -528,12 +529,12 @@ class BrokerClaimJournal:
         try:
             outcome, reason, result = executor(claimed, claim_id)
             if outcome not in VALID_OUTCOMES:
+                reason = f"invalid_executor_outcome:{outcome}"[:64]
                 outcome = "OUTCOME_UNKNOWN"
-                reason = f"invalid_executor_outcome:{outcome}"
         except Exception as exc:
-            outcome = "FAILED"
+            outcome = "OUTCOME_UNKNOWN"
             reason = f"executor_exception:{type(exc).__name__}"[:64]
-            result = {"error": str(exc)[:240]}
+            result = {"error": type(exc).__name__[:64]}
 
         self.mark_executed_pending_report(
             plan_id=plan_id,
@@ -551,7 +552,10 @@ class BrokerClaimJournal:
             reason=reason,
         )
         return {
-            "ok": True,
+            "ok": final_state == outcome == "EXECUTED",
+            "reported": final_state == outcome,
+            "execution_outcome": outcome,
+            "requires_readback": outcome == "OUTCOME_UNKNOWN" or final_state != outcome,
             "plan_id": plan_id,
             "claim_id": claim_id,
             "outcome": final_state,

@@ -104,6 +104,7 @@ class PortalApp:
         hub_client: Optional[HubClient] = None,
         hub_clients: Optional[Sequence[HubClient]] = None,
         tracker_db_path: Optional[Path] = None,
+        expected_enclaves: Sequence[str] = (),
         allowed_origins: Optional[Tuple[str, ...]] = None,
         secure_cookies: bool = True,
         allow_admin_bootstrap: bool = False,
@@ -124,6 +125,7 @@ class PortalApp:
         )
         self.hub_client: Optional[HubClient] = self.hub_clients[0] if self.hub_clients else None
         self.tracker_db_path = tracker_db_path
+        self.expected_enclaves = tuple(expected_enclaves)
         self.allowed_origins = allowed_origins or (f"https://{policy.portal_fqdn}",)
         self.secure_cookies = secure_cookies
         self.allow_admin_bootstrap = allow_admin_bootstrap
@@ -232,6 +234,24 @@ class PortalApp:
         sess = self.store.verify_session(stepup_token)
         return bool(sess and sess.get("auth_method") == "stepup" and sess.get("principal_id") == principal_id)
 
+    @staticmethod
+    def _review_summary(row: Dict[str, Any]) -> Dict[str, Any]:
+        keys = ("plan_id", "enclave_id", "action", "state", "plan_generation", "updated_at",
+                "stage1_expires_at", "stage2_expires_at", "expires_at", "stage1_principal",
+                "stages_required", "params_sha256", "policy_digest", "public_hostname", "slot_id",
+                "delivery_status", "local_decision", "verified_against_chain")
+        summary = {key: row[key] for key in keys if key in row}
+        summary["version"] = hashlib.sha256(canonical_json(row)).hexdigest()
+        try:
+            args = json.loads(row.get("params_json") or "null")
+        except (TypeError, ValueError):
+            args = None
+        summary["has_params"] = isinstance(args, dict)
+        if isinstance(args, dict):
+            summary["preview"] = {k: args[k] for k in ("operation", "vmid", "from", "to")
+                                  if type(args.get(k)) in (str, int) and len(str(args[k])) <= 80}
+        return summary
+
     def _portal_plans(self) -> List[Dict[str, Any]]:
         # One consistent read. Terminal history must never crowd out active work.
         rows = self.store._query(
@@ -255,7 +275,7 @@ class PortalApp:
         )
         return [dict(json.loads(row["payload_json"]), event_hash=row["event_hash"]) for row in rows]
 
-    def _read_tracker(self) -> Dict[str, Any]:
+    def _read_tracker(self, *, summary: bool = False, detail: Optional[Tuple[str, str]] = None) -> Dict[str, Any]:
         if not self.tracker_db_path or not self.tracker_db_path.is_file():
             return {"ok": True, "heartbeats": [], "events": [], "escalations": [], "observed_at": int(time.time())}
         now = int(time.time())
@@ -267,27 +287,23 @@ class PortalApp:
                 con.row_factory = sqlite3.Row
                 con.execute("PRAGMA busy_timeout=5000")
                 hbs = []
-                for r in con.execute("SELECT * FROM enclave_heartbeats ORDER BY enclave_id ASC").fetchall():
+                for r in (() if detail else con.execute("SELECT * FROM enclave_heartbeats ORDER BY enclave_id ASC")):
                     d = dict(r)
                     age = max(0, now - int(d["last_seen_at"]))
                     d["age_s"] = age
                     d["status"] = "HEALTHY" if age <= 900 else f"UNKNOWN_SINCE:{d['last_seen_at']}"
                     hbs.append(d)
-                evs = [dict(r) for r in con.execute("SELECT * FROM verified_events ORDER BY occurred_at DESC, seq DESC LIMIT 100").fetchall()]
+                evs = [] if summary or detail else [dict(r) for r in con.execute("SELECT * FROM verified_events ORDER BY occurred_at DESC, seq DESC LIMIT 100").fetchall()]
                 # Astra-H2: Always return ALL PENDING_SECONDARY escalations first, then recent terminal history!
-                pending_escs = [
-                    dict(r)
-                    for r in con.execute(
-                        "SELECT * FROM tracked_escalations WHERE state='PENDING_SECONDARY' ORDER BY updated_at ASC"
-                    ).fetchall()
-                ]
-                hist_escs = [
-                    dict(r)
-                    for r in con.execute(
-                        "SELECT * FROM tracked_escalations WHERE state != 'PENDING_SECONDARY' ORDER BY updated_at DESC LIMIT 50"
-                    ).fetchall()
-                ]
-                escs = pending_escs + hist_escs
+                if detail:
+                    escs = [dict(r) for r in con.execute(
+                        "SELECT * FROM tracked_escalations WHERE plan_id=? AND enclave_id=?", detail)]
+                else:
+                    escs = [dict(r) for r in con.execute(
+                        """SELECT * FROM tracked_escalations WHERE state='PENDING_SECONDARY'
+                           OR plan_id IN (SELECT plan_id FROM tracked_escalations
+                             WHERE state!='PENDING_SECONDARY' ORDER BY updated_at DESC, plan_id LIMIT 50)
+                           ORDER BY state='PENDING_SECONDARY' DESC, updated_at DESC, plan_id""")]
                 # Astra-H1/M2: Look up delivery_status for EVERY displayed escalation (never capped at 200 history rows!)
                 try:
                     disp_pids = [str(e.get("plan_id") or "") for e in escs if e.get("plan_id")]
@@ -305,8 +321,11 @@ class PortalApp:
                             e["delivery_status"] = info["delivery_status"]
                 except Exception:
                     # Unknown delivery state must not offer another decision.
-                    for e in pending_escs:
-                        e["delivery_status"] = "STATUS_UNAVAILABLE"
+                    for e in escs:
+                        if e["state"] == "PENDING_SECONDARY":
+                            e["delivery_status"] = "STATUS_UNAVAILABLE"
+                if summary:
+                    escs = [self._review_summary(e) for e in escs]
                 return {"ok": True, "heartbeats": hbs, "events": evs, "escalations": escs, "observed_at": now}
             except sqlite3.OperationalError as exc:
                 last_exc = exc
@@ -468,6 +487,7 @@ class PortalApp:
                         "hub_instance_id": str(data.get("hub_instance_id", "")),
                         "max_capacity_pct": float(data.get("max_capacity_pct", 0.0)),
                         "event_counts": data.get("event_counts") or {},
+                        "capacity_days_at_24h_rate": data.get("capacity_days_at_24h_rate") or {},
                     }
                 else:
                     out[hc.hub_id] = {"ok": False, "error": "BAD_HEALTHZ"}
@@ -488,6 +508,26 @@ class PortalApp:
         now = int(time.time())
         meta = self.store._read_meta()
         failures: List[str] = []
+
+        if meta["frozen"]:
+            failures.append("ledger_frozen")
+        ntp = "disabled"
+        try:
+            self.store._check_clock(meta, now)
+        except ClockSkewError:
+            failures.append("clock_behind_high_water")
+        if self.store.require_ntp_sync:
+            try:
+                self.store._check_ntp_sync()
+                ntp = "synchronized"
+            except Exception:
+                ntp = "unavailable"
+                failures.append("ntp_not_synchronized")
+        backlog = self.store._pending_outbox_count()
+        if backlog >= self.store.max_outbox_pending:
+            failures.append("outbox_full")
+        if self.tls_cert_path and not self.tls_cert_path.is_file():
+            failures.append("public_portal_cert_missing")
 
         # 1. Public portal TLS cert expiry (< 21d)
         public_cert_days: Optional[float] = None
@@ -515,6 +555,7 @@ class PortalApp:
             head_seq = int(self.store._stream_head(self.policy.enclave_id)[0])
         except Exception:
             head_seq = 0
+            failures.append("stream_head_unavailable")
         for hc in self.hub_clients:
             st = self.store.get_hub_delivery_state(hc.hub_id)
             last_ok = int(st.get("last_success_at") or 0)
@@ -527,6 +568,12 @@ class PortalApp:
                 "last_success_age_s": age_s,
                 "last_error": str(st.get("last_error") or "")[:80],
             }
+            if last_ok == 0:
+                failures.append(f"hub_sync_unobserved:{hc.hub_id}")
+            elif age_s > hub_lag_warn_s:
+                failures.append(f"hub_sync_stale:{hc.hub_id}")
+            if st.get("last_error"):
+                failures.append(f"hub_sync_error:{hc.hub_id}")
             if pending > 0 and (age_s < 0 or age_s > hub_lag_warn_s):
                 failures.append(f"hub_outbox_lag:{hc.hub_id}:{age_s}s:pending={pending}")
 
@@ -563,6 +610,17 @@ class PortalApp:
             except Exception as exc:
                 failures.append(f"tracker_db_unreadable:{type(exc).__name__}")
 
+        tracker_status = "disabled"
+        if self.policy.is_primary and (self.tracker_db_path or self.expected_enclaves):
+            tracker_status = "observed"
+            if not self.tracker_db_path or not self.tracker_db_path.is_file():
+                tracker_status = "missing"
+            elif not tracker_heads:
+                tracker_status = "unobserved"
+            elif any(e not in tracker_heads for e in self.expected_enclaves):
+                tracker_status = "incomplete"
+            if tracker_status != "observed":
+                failures.append("tracker_" + tracker_status)
         healthy = len(failures) == 0
         payload = {
             "ok": healthy,
@@ -576,6 +634,10 @@ class PortalApp:
             "mtls_certs_days_remaining": mtls_certs,
             "hub_delivery": hub_lag,
             "hub_probes": hub_probes,
+            "ntp": ntp,
+            "tracker_status": tracker_status,
+            "relay_backlog": backlog,
+            "relay_limit": self.store.max_outbox_pending if self.store.configured_hub_ids else None,
             "tracker_heads": tracker_heads,
             "failures": failures,
         }
@@ -758,7 +820,7 @@ class PortalApp:
                             return
                         raw_tok = app.store.create_session(principal_id=str(info["principal_id"]), auth_method="oidc", ttl_s=900)
                         self._send_redirect(
-                            "/",
+                            "/#oidc-return",
                             cookies=[
                                 app._session_cookie_header(raw_tok, max_age=900),
                                 app._oidc_state_cookie_header("", max_age=0),
@@ -818,6 +880,29 @@ class PortalApp:
                         self._send_json(HTTPStatus.OK, {"ok": True, "events": app._local_events()})
                         return
 
+                    query = parse_qs(parsed.query)
+                    summary = query.get("view") == ["summary"]
+                    if parsed.path == "/api/review":
+                        if not self._session():
+                            self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error_code": "AUTH_REQUIRED"})
+                            return
+                        pid, enc, source, version = (query.get(k, [""])[0] for k in
+                                                     ("plan", "enclave", "source", "version"))
+                        rows = []
+                        if PLAN_ID_RE.fullmatch(pid) and enc:
+                            if source == "estate" and app.policy.is_primary:
+                                rows = app._read_tracker(detail=(pid, enc))["escalations"]
+                            elif source == "local" and enc == app.policy.enclave_id:
+                                rows = app.store._query("SELECT * FROM plans WHERE plan_id=?", (pid,))
+                                for row in rows:
+                                    if row["policy_digest"] == app.policy.policy_digest:
+                                        row["execution_mode"] = app.policy.actions.get(row["action"], {}).get("execute")
+                        if len(rows) != 1 or app._review_summary(rows[0])["version"] != version:
+                            self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error_code": "REQUEST_CHANGED"})
+                            return
+                        self._send_json(HTTPStatus.OK, {"ok": True, "plan": rows[0], "version": version})
+                        return
+
                     if parsed.path == "/api/plans":
                         is_broker = app._check_broker_auth(self.headers.get("Authorization", ""))
                         sess = None if is_broker else self._session()
@@ -828,6 +913,8 @@ class PortalApp:
                             app.store._query("SELECT * FROM plans ORDER BY created_at DESC LIMIT 50")
                             if is_broker else app._portal_plans()
                         )
+                        if summary and not is_broker:
+                            rows = [app._review_summary(row) for row in rows]
                         self._send_json(HTTPStatus.OK, {"ok": True, "enclave_id": app.policy.enclave_id, "plans": rows})
                         return
 
@@ -854,7 +941,7 @@ class PortalApp:
                         if not sess:
                             self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error_code": "AUTH_REQUIRED"})
                             return
-                        self._send_json(HTTPStatus.OK, app._read_tracker())
+                        self._send_json(HTTPStatus.OK, app._read_tracker(summary=summary))
                         return
 
                     self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error_code": "NOT_FOUND"})
@@ -875,18 +962,6 @@ class PortalApp:
                     # ============================================================
                     # 1. BROKER-ONLY API (NEVER grants approval or human authority!)
                     # ============================================================
-                    if parsed.path == "/api/v1/game-observation":
-                        if not app._check_broker_auth(self.headers.get("Authorization", "")):
-                            self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error_code": "BROKER_AUTH_REQUIRED"})
-                            return
-                        if ("game_exposure_reopen_idle" not in app.policy.actions
-                                or set(body) != {"plan_id", "generation", "state", "closed_at", "closure_id"}
-                                or not PLAN_ID_RE.fullmatch(str(body["plan_id"]))):
-                            raise ApprovalStoreError("INVALID_ROUTE_OBSERVATION")
-                        app.store.observe_game_route(**body)
-                        self._send_json(HTTPStatus.OK, {"ok": True})
-                        return
-
                     if parsed.path == "/api/v1/stage":
                         if not app._check_broker_auth(self.headers.get("Authorization", "")):
                             self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error_code": "BROKER_AUTH_REQUIRED"})

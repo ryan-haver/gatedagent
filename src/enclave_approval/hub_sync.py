@@ -257,18 +257,23 @@ def flush_hub_outbox_once(
     event_kid: str,
     peer_id: str,
     batch_size: int = 25,
+    errors: Optional[List[str]] = None,
 ) -> int:
     """Publish approval_events with seq > hub's acked_seq using per-hub watermark without ledger_meta CAS contention (Q3)."""
     hub_id = getattr(hub, "hub_id", "hub-a")
     hz = hub.healthz() if hasattr(hub, "healthz") else {"ok": True, "hub_instance_id": ""}
     if not hz.get("ok"):
-        store.record_hub_error(hub_id=hub_id, error=str(hz.get("error_code") or "HEALTHZ_FAILED"))
+        store.record_hub_error(hub_id=hub_id, error="health")
+        if errors is not None:
+            errors.append("health")
         return 0
     inst_id = str(hz.get("hub_instance_id") or "")
     if inst_id:
         store.reset_hub_instance(hub_id=hub_id, new_instance_id=inst_id)
 
     st = store.get_hub_delivery_state(hub_id)
+    if inst_id and st["hub_instance_id"] != inst_id:
+        raise RuntimeError("HUB_INSTANCE_RESET_PENDING")
     acked_seq = int(st["acked_seq"])
     rows = store._query(
         "SELECT event_id, seq, event_hash, payload_json FROM approval_events WHERE stream_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?",
@@ -282,7 +287,9 @@ def flush_hub_outbox_once(
         envelope = sign_event(payload, event_key_pem, event_kid)
         res = hub.publish_event(envelope)
         if not res.get("ok"):
-            store.record_hub_error(hub_id=hub_id, error=str(res.get("error_code") or "PUBLISH_FAILED"))
+            store.record_hub_error(hub_id=hub_id, error="publish")
+            if errors is not None:
+                errors.append("publish")
             break
 
         if payload.get("event_type") == "STAGE1_APPROVED" and store.policy.is_two_stage(str(payload.get("action", ""))):
@@ -316,6 +323,8 @@ def flush_hub_outbox_once(
                     if not esc_res.get("ok"):
                         status_code = int(esc_res.get("_http_status") or 0)
                         err_code = str(esc_res.get("error_code") or "")
+                        if errors is not None and err_code != "ESCALATION_EXPIRED":
+                            errors.append("escalation")
                         if status_code not in (400, 409, 410, 413) and err_code != "ESCALATION_EXPIRED":
                             store.record_hub_error(hub_id=hub_id, error=err_code or f"HTTP_{status_code}")
                             break
@@ -358,6 +367,7 @@ def flush_stage2_decisions_once(
     store: BaseApprovalStore,
     hubs: Sequence[HubClient],
     tracker_db_path: Optional[Path] = None,
+    errors: Optional[List[str]] = None,
 ) -> int:
     """Mirror authoritative primary enclave stage2_decisions to ALL configured hubs until origin enclave confirms."""
     if not store.policy.is_primary:
@@ -393,7 +403,8 @@ def flush_stage2_decisions_once(
                     store.update_stage2_delivery_state(pid, "EXPIRED_OR_CANCELLED", terminal=True)
                     continue
             except Exception:
-                pass
+                if errors is not None:
+                    errors.append("tracker_read")
         proof = json.loads(d["proof_json"]) if d.get("proof_json") else None
         hub_ok = 0
         for hub in hubs:
@@ -404,6 +415,8 @@ def flush_stage2_decisions_once(
                     hub_ok += 1
             except Exception:
                 continue
+        if not hub_ok and errors is not None:
+            errors.append("stage2_publish")
         if hub_ok > 0:
             store.update_stage2_delivery_state(pid, "SUBMITTED", terminal=False)
     return delivered
@@ -438,6 +451,7 @@ def pull_peer_cert_once(
     fqdn: str,
     peer_kid: str,
     spool_path: Path,
+    errors: Optional[List[str]] = None,
 ) -> bool:
     """Pull public leaf+chain PEM for (fqdn, peer_kid) from EVERY reachable hub so portal picks newest trusted valid chain (Q5/B1/Astra-H3)."""
     spool_path.parent.mkdir(parents=True, exist_ok=True)
@@ -445,10 +459,12 @@ def pull_peer_cert_once(
     for idx, hub in enumerate(hubs):
         try:
             res = hub.fetch_peer_cert(fqdn, peer_kid)
+            if not res.get("ok") and res.get("_http_status") != 404 and errors is not None:
+                errors.append("certificate")
             if res.get("ok") and res.get("cert_pem"):
                 pem = str(res["cert_pem"]).encode("utf-8")
                 if b"PRIVATE KEY" in pem or b"BEGIN CERTIFICATE" not in pem:
-                    continue
+                    raise ValueError("INVALID_CERTIFICATE")
                 hid = "".join(c for c in str(getattr(hub, "hub_id", f"hub{idx}")) if c.isalnum() or c in "-_") or f"hub{idx}"
                 cand_path = spool_path.parent / f"candidate-{hid}.crt"
                 tmp = cand_path.with_suffix(".tmp")
@@ -457,7 +473,8 @@ def pull_peer_cert_once(
                 os.replace(tmp, cand_path)
                 pulled += 1
         except Exception:
-            continue
+            if errors is not None:
+                errors.append("certificate")
     return pulled > 0
 
 
@@ -480,6 +497,7 @@ def pull_stage2_decisions_once(
     hub: Union[HubClient, Sequence[HubClient]],
     *,
     primary_policy: Optional[EnclavePolicy] = None,
+    errors: Optional[List[str]] = None,
 ) -> int:
     """Poll ALL hubs for decided Stage-2 escalations; verify signed denials (B-3) AND FIDO2 WebAuthn approvals (B1).
 
@@ -531,6 +549,8 @@ def pull_stage2_decisions_once(
             finally:
                 ex.shutdown(wait=False, cancel_futures=True)
 
+        if errors is not None and len(responses) < len(hubs):
+            errors.append("stage2_pull")
         for res in responses:
             try:
                 esc = res.get("escalation") or {}
@@ -633,6 +653,8 @@ def pull_stage2_decisions_once(
                 )
                 applied += 1
         except Exception:
+            if errors is not None:
+                errors.append("stage2_apply")
             continue
     return applied
 

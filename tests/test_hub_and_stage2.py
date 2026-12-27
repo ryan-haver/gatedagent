@@ -14,12 +14,14 @@ from pathlib import Path
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 import cbor2
+import pytest
 
 from enclave_approval.events import sign_approval_denial, sign_approval_receipt
 from enclave_approval.hub_sync import (
     EstateTrackerDB,
     HubClient,
     flush_hub_outbox_once,
+    flush_stage2_decisions_once,
     pull_stage2_decisions_once,
 )
 from enclave_approval.policy import validate_enclave_policy
@@ -90,7 +92,8 @@ def test_hub_cn_identity_is_fully_configurable():
     assert cn_to_identity("rogue-cn", primary_enclave="hq") == (None, None)
 
 
-def test_two_stage_multi_hub_sync_and_denial_precedence(tmp_path: Path):
+@pytest.mark.parametrize("deny", [False, True])
+def test_two_stage_multi_hub_sync_and_denial_precedence(tmp_path: Path, deny):
     deploy = tmp_path / "deploy"
     generate_deployment(
         out_dir=deploy,
@@ -232,12 +235,21 @@ def test_two_stage_multi_hub_sync_and_denial_precedence(tmp_path: Path):
             hq_rcpt_key,
             "hq-p1",
         )
-        hq_hubs[0].decide_escalation(plan["plan_id"], "APPROVED_READY", {"receipt": rcpt, "webauthn_assertion": wa})
-        hq_hubs[1].decide_escalation(plan["plan_id"], "DENIED", {"denial": denial})
-
-        applied = pull_stage2_decisions_once(team_store, team_hubs, primary_policy=hq_pol)
-        assert applied == 1
-        assert team_store.get_plan(plan["plan_id"])["state"] == "DENIED"
+        # Persist at the primary, restart both sides, and only then relay the decision.
+        decision = {"receipt": rcpt, "webauthn_assertion": wa}
+        primary_store = SQLiteApprovalStore(tmp_path / "hq.db", hq_pol, peer_kid="hq-p1")
+        primary_store.record_stage2_decision(plan_id=plan["plan_id"], enclave_id="team-a",
+            plan_generation=plan["plan_generation"], decision="APPROVED_READY", proof_json=json.dumps(decision))
+        primary_store = SQLiteApprovalStore(tmp_path / "hq.db", hq_pol, peer_kid="hq-p1")
+        team_store = SQLiteApprovalStore(tmp_path / "team-a.db", team_pol, peer_kid="team-a-p1",
+                                         configured_hub_ids=["hub-1", "hub-2"])
+        assert flush_stage2_decisions_once(primary_store, hq_hubs[:1]) == 1
+        if deny:
+            hq_hubs[1].decide_escalation(plan["plan_id"], "DENIED", {"denial": denial})
+        assert pull_stage2_decisions_once(team_store, team_hubs, primary_policy=hq_pol) == 1
+        assert pull_stage2_decisions_once(team_store, team_hubs, primary_policy=hq_pol) == 0
+        assert team_store.get_plan(plan["plan_id"])["state"] == ("DENIED" if deny else "APPROVED_READY")
+        assert hstore.health_metrics()["capacity_days_at_24h_rate"]["team-a"] > 0
     finally:
         for srv in servers:
             srv.shutdown()

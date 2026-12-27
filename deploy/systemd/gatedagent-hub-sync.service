@@ -22,12 +22,13 @@ ExecStart=/opt/gatedagent/bin/gatedagent hub-sync \
   --event-key /etc/gatedagent/sync/event.key \
   --event-kid ${ENCLAVE_PEER_KID} \
   --cert-spool-path /var/lib/enclave-cert-spool/portal.crt \
+  $SYNC_ROLE_ARGS \
   --require-ntp-sync
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
-ReadWritePaths=/var/lib/gatedagent /var/lib/enclave-cert-spool
+ReadWritePaths=/var/lib/gatedagent/tracker /var/lib/enclave-cert-spool
 Restart=always
 RestartSec=5
 

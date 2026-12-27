@@ -11,9 +11,12 @@ Security invariants:
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import urllib.request
+
+from hermes_oob_approvals.client import _OPENER, read_tool_reply
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Tuple
@@ -150,12 +153,13 @@ class DownstreamMCPProxyWorker:
             headers=hdrs,
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=30.0) as r:
-            body = r.read().decode("utf-8", errors="replace")
-            line = next((l[5:].strip() for l in body.splitlines() if l.startswith("data:")), body)
-            res = json.loads(line) if line.strip() else {}
-        ok_mcp = ("error" not in res) and not bool((res.get("result") or {}).get("isError"))
-        return {"ok": ok_mcp, "downstream_tool": downstream_tool, "response": res}
+        try:
+            with _OPENER.open(req, timeout=30.0) as response:
+                reply = read_tool_reply(response, payload["id"], 30.0)
+        except (ValueError, RecursionError, OSError, http.client.HTTPException) as exc:
+            reply = {"ok": False, "state": "unknown", "code": f"MCP_RESPONSE_ERROR:{type(exc).__name__}"}
+        return {"ok": reply["ok"], "state": reply.get("state", ""),
+                "downstream_tool": downstream_tool, "response": reply}
 
     def execute_session_step(
         self,

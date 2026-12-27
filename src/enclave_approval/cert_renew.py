@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import argparse
 import datetime
-import fcntl
 import hashlib
 import http.client
 import json
@@ -101,6 +100,10 @@ def _bind_sni_connect(conn: http.client.HTTPSConnection, sni: str):
 
 
 def renew_from_config(cfg: Dict[str, Any], *, force: bool = False) -> int:
+    if sys.platform != "linux":
+        raise RuntimeError("GatedAgent ACME renewal requires a Linux host")
+    import fcntl
+
     shared_dir = Path(cfg["shared_dir"])
     csr_dir = Path(cfg.get("csr_dir") or (shared_dir / "csrs"))
     manifest_path = Path(cfg.get("manifest_path") or (csr_dir / "manifest.sha256"))
@@ -202,6 +205,8 @@ def main() -> int:
     ap.add_argument("--config", required=True, help="Path to cert-renew.json configuration file")
     ap.add_argument("--force", action="store_true", help="Force renewal even if expiry > renew_days")
     args = ap.parse_args()
+    if sys.platform != "linux":
+        ap.error("GatedAgent ACME renewal requires a Linux host")
     cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
     return renew_from_config(cfg, force=args.force)
 

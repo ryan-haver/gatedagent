@@ -17,11 +17,13 @@ ExecStart=/opt/gatedagent/bin/gatedagent portal \
   --rqlite-key /etc/gatedagent/rqlite/client.key \
   --bind ${PORTAL_BIND} \
   --port 443 \
-  --tls-cert /etc/gatedagent/portal/portal.crt \
+  --tls-cert /var/lib/gatedagent/tls/portal.crt \
   --tls-key /etc/gatedagent/portal/portal.key \
   --cert-spool-path /var/lib/enclave-cert-spool/portal.crt \
   --receipt-key /etc/gatedagent/portal/receipt.key \
   --broker-token-file /etc/gatedagent/portal/broker.token \
+  --bootstrap-token-file /var/lib/gatedagent/bootstrap/bootstrap.token \
+  $PORTAL_ROLE_ARGS \
   --oidc-config /etc/gatedagent/oidc.json \
   --hubs-config /etc/gatedagent/hubs.json \
   --hub-cert /etc/gatedagent/portal/hub-client.crt \
@@ -34,7 +36,7 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
-ReadWritePaths=/var/lib/gatedagent /var/lib/enclave-cert-spool
+ReadWritePaths=/var/lib/gatedagent/tls /var/lib/gatedagent/bootstrap
 Restart=always
 RestartSec=3
 

@@ -207,7 +207,8 @@ class ApprovalHubStore:
             con = self._connect()
             try:
                 rows = con.execute(
-                    "SELECT enclave_id, COUNT(*) AS cnt FROM signed_events GROUP BY enclave_id ORDER BY enclave_id"
+                    """SELECT enclave_id, COUNT(*) AS cnt, SUM(received_at >= ?) AS recent
+                       FROM signed_events GROUP BY enclave_id ORDER BY enclave_id""", (int(time.time()) - 86400,)
                 ).fetchall()
                 counts = {str(r["enclave_id"]): int(r["cnt"]) for r in rows}
             finally:
@@ -216,6 +217,10 @@ class ApprovalHubStore:
         max_pct = round(max((100.0 * c / cap for c in counts.values()), default=0.0), 2)
         return {
             "event_counts": counts,
+            "capacity_days_at_24h_rate": {
+                str(r["enclave_id"]): round(max(0, cap - r["cnt"]) / r["recent"], 2) if r["recent"] else None
+                for r in rows
+            },
             "max_events_per_enclave": cap,
             "max_capacity_pct": max_pct,
         }

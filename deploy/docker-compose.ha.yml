@@ -1,4 +1,4 @@
-# GatedAgent Full-HA Reference Stack (3-Voter rqlite Raft Quorum + 2 Independent Zero-Signing-Key Hubs)
+# GatedAgent Replication Lab (single portal and sync worker) (3-Voter rqlite Raft Quorum + 2 Independent Zero-Signing-Key Hubs)
 # Uses official upstream rqlite/rqlite (MIT) images alongside GatedAgent peers & hubs.
 #
 # Usage:
@@ -67,18 +67,18 @@ services:
     volumes: ["ha_config:/config:ro", "ha_hub2:/data"]
     restart: unless-stopped
 
-  portal-p1:
+  portal:
     image: gatedagent:local
     depends_on: { init: { condition: service_completed_successfully }, rqlite-1: { condition: service_started }, hub-1: { condition: service_started } }
     user: "10001:10001"
     command: ["portal", "--policy", "/config/policies/primary.json", "--peer-kid", "primary-p1", "--rqlite-url", "http://rqlite-1:4001", "--tracker-db", "/data/tracker.db", "--bind", "0.0.0.0", "--port", "8443", "--tls-cert", "/config/peers/primary-p1/portal.crt", "--tls-key", "/config/peers/primary-p1/portal.key", "--receipt-key", "/config/peers/primary-p1/receipt.key", "--broker-token-file", "/config/tokens/primary/broker.token", "--bootstrap-token-file", "/config/tokens/primary/bootstrap.token", "--hubs-config", "/config/hubs.json", "--hub-cert", "/config/peers/primary-p1/hub-client.crt", "--hub-key", "/config/peers/primary-p1/hub-client.key", "--hub-ca", "/config/peers/primary-p1/ca.crt"]
-    ports: ["127.0.0.1:8443:8443"]
+    ports: ["127.0.0.1:${GATEDAGENT_PORT:-8443}:8443"]
     volumes: ["ha_config:/config:ro", "ha_tracker:/data"]
     restart: unless-stopped
 
   hub-sync-p1:
     image: gatedagent:local
-    depends_on: { portal-p1: { condition: service_started } }
+    depends_on: { portal: { condition: service_started } }
     user: "10001:10001"
     command: ["hub-sync", "--policy", "/config/policies/primary.json", "--peer-kid", "primary-p1", "--rqlite-url", "http://rqlite-1:4001", "--tracker-db", "/data/tracker.db", "--policies-dir", "/config/policies", "--hubs-config", "/config/hubs.json", "--client-cert", "/config/peers/primary-p1/hub-client.crt", "--client-key", "/config/peers/primary-p1/hub-client.key", "--ca-cert", "/config/peers/primary-p1/ca.crt", "--event-key", "/config/peers/primary-p1/event.key", "--event-kid", "primary-p1", "--interval", "5"]
     volumes: ["ha_config:/config:ro", "ha_tracker:/data"]

@@ -50,6 +50,7 @@ yaml = [
 ]
 dev = [
     "pytest>=8.0",
+    "cbor2>=5.6",
     "coverage>=7.0",
     "PyYAML>=6.0",
 ]

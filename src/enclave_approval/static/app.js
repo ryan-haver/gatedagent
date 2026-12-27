@@ -254,6 +254,49 @@ const STATE = {
   me: null, page: "queue", group: "review", selected: null,
   plans: [], tracker: null, audit: [], busy: false, revision: 0, ready: false, refreshing: false,
 };
+// Carry only an internal query across a provider round trip, never a redirect URL.
+if (location.hash === "#oidc-return") {
+  let query = "?plan=";
+  try {
+    query = sessionStorage.getItem("approval-query") ?? query;
+    sessionStorage.removeItem("approval-query");
+  } catch { /* Missing intent must not open an unrelated request. */ }
+  history.replaceState(null, "", "/" + (query.startsWith("?") || query === "" ? query : "?plan="));
+}
+let intent = location.search ? new URLSearchParams(location.search) : null;
+let selectionRevision = 0;
+let nextDeadline = Infinity;
+const pageSize = 50;
+let offset = 0;
+
+function clearIntent() {
+  intent = null;
+  history.replaceState(null, "", "/");
+  $("link-status").hidden = true;
+  offset = 0;
+  STATE.selected = null;
+}
+
+function resolveIntent(all) {
+  const id = intent.get("plan");
+  if (intent.has("cs")) {
+    const session = intent.get("cs");
+    return {error: "Ordered change sessions require the separate session portal. " +
+      (/^cs_[a-f0-9]{6,32}$/.test(session) ? "Session " + session : "Invalid session link.")};
+  }
+  if (!/^pln_[a-f0-9]{16}$/.test(id) || [...intent.keys()].some(k =>
+      !["plan", "stage", "enclave"].includes(k) || intent.getAll(k).length !== 1 || !intent.get(k))) {
+    return {error: "Invalid approval link."};
+  }
+  const matches = all.filter(p => p.plan_id === id &&
+    (!intent.has("enclave") || intent.get("enclave") === p.enclave_id) &&
+    (!intent.has("stage") || p.state === "PENDING_" + intent.get("stage").toUpperCase()));
+  const incomplete = STATE.me.is_estate_tracker && STATE.me.tracker_configured && !STATE.tracker;
+  if (matches.length !== 1 || incomplete) return {error: matches.length > 1
+    ? "Ambiguous approval link. Specify the enclave." : "This request or approval stage is unavailable."};
+  return {plan: matches[0]};
+}
+
 const titles = {
   queue: "Approvals", activity: "Activity", enclaves: "Enclaves",
   audit: "Audit log", passkeys: "Passkeys", settings: "Settings",
@@ -414,6 +457,7 @@ function actionName(p) {
 }
 
 function parameters(p) {
+  if (p.preview) return p.preview;
   try {
     const data = JSON.parse(p.params_json);
     return data && typeof data === "object" && !Array.isArray(data) ? data : null;
@@ -438,6 +482,23 @@ function timeLeft(p) {
   if (seconds <= 0) return "Window ended";
   if (seconds < 60) return "<1 min";
   return Math.ceil(seconds / 60) + " min";
+}
+
+function approvalBlock(p) {
+  const me = STATE.me;
+  if (p.delivery_status) return stageLabel(p);
+  if (!(deadline(p) > Date.now() / 1000)) return "The approval window has closed or is unavailable.";
+  if (p.remote && !me.can_review_estate) return "An estate administrator must decide this request.";
+  if (p.remote && !me.hub_configured) return "No relay hub configured.";
+  if (p.remote && !p.verified_against_chain) return "Waiting for verification against the event chain.";
+  if (delegated(p)) return "The primary enclave handles the second approval.";
+  const secondary = p.state === "PENDING_SECONDARY";
+  if (secondary && p.stage1_principal === me.principal_id) return "A different approver must complete Stage 2.";
+  if (!p.remote && !(secondary ? me.can_review_secondary : me.can_review_primary)) return "Waiting for the designated approver.";
+  if (!p.remote && p.policy_digest !== me.policy_digest) return "The policy has changed. Request a new plan.";
+  if (!hasPasskey()) return "An active passkey is required to approve.";
+  if (!p.params_sha256 || !(p.has_params ?? parameters(p))) return "Request details unavailable. Approval disabled.";
+  return "";
 }
 
 function decisionControls(p) {
@@ -467,21 +528,16 @@ function decisionControls(p) {
   const label = withdraw ? "Withdraw request" : "Deny request";
   controls.append(action(label, "deny/" + key, async () => {
     if (!await confirmAction(label, [p.enclave_id, p.action, target(p), p.plan_id].join(" · "))) return;
+    await fetchDetail(p);
     if (p.remote) await doStage2Deny(p);
     else await doDenyOrCancel(p.plan_id, withdraw ? "cancel" : "deny");
   }, "danger"));
-  let reason = "";
-  const secondary = p.state === "PENDING_SECONDARY";
-  if (withdraw) reason = "The primary enclave handles the second approval.";
-  else if (secondary && p.stage1_principal === me.principal_id) reason = "A different approver must complete Stage 2.";
-  else if (!p.remote && !(secondary ? me.can_review_secondary : me.can_review_primary)) reason = "Waiting for the designated approver.";
-  else if (!p.remote && p.policy_digest !== me.policy_digest) reason = "The policy has changed. Request a new plan.";
-  else if (!hasPasskey()) reason = "An active passkey is required to approve.";
-  else if (!p.params_sha256 || !parameters(p)) reason = "Request details unavailable. Approval disabled.";
-  else if (!(deadline(p) > Date.now() / 1000)) reason = "The approval window has closed or is unavailable.";
+  const reason = approvalBlock(p);
   if (reason) box.append(node("p", "outcome muted", reason));
   else controls.append(action("Approve with passkey", "approve/" + key, async () => {
-    if (!(deadline(p) > Date.now() / 1000)) throw new Error("The approval window has ended. Refresh to check the request.");
+    await fetchDetail(p);
+    const blocked = approvalBlock(p);
+    if (blocked) throw new Error(blocked);
     if (p.remote) await doStage2Approve(p);
     else await doApprovePlan(p);
   }, "primary with-icon"));
@@ -497,7 +553,7 @@ function reviewPlan(p) {
   const head = node("div", "row");
   head.append(node("span", "stage", stageLabel(p)), node("code", "end hint", p.plan_id));
   view.append(head, el("h2", null, actionName(p)), el("p", null, target(p)));
-  const fields = [["Enclave", p.enclave_id], pending(p)
+  const fields = [["Enclave", p.enclave_id], pending(p) && !approvalBlock(p)
     ? ["Decide by", fmtTime(deadline(p))] : ["Updated", fmtTime(p.updated_at)]];
   if (p.exposure_expires_at) fields.push(["Public access ends", fmtTime(p.exposure_expires_at)]);
   if (p.ready_expires_at && p.state === "APPROVED_READY") fields.push(["Claim by", fmtTime(p.ready_expires_at)]);
@@ -539,43 +595,73 @@ function reviewPlan(p) {
   if (pending(p)) view.append(decisionControls(p));
 }
 
+async function fetchDetail(p) {
+  const query = new URLSearchParams({source: p.remote ? "estate" : "local", enclave: p.enclave_id,
+    plan: p.plan_id, version: p.version});
+  const data = await api("GET", "/api/review?" + query);
+  const detail = {...data.plan, version: data.version, remote: p.remote};
+  if (!p.version || data.version !== p.version || planKey(detail) !== planKey(p)) {
+    throw new Error("Request changed. Refresh and review again.");
+  }
+  return detail;
+}
+
 function choose(p) {
+  const revision = ++selectionRevision;
   const key = p ? planKey(p) : "";
   STATE.selected = key;
-  for (const b of $("requests").querySelectorAll("button")) {
+  for (const b of $("requests").querySelectorAll(".request")) {
     const active = b.dataset.focus === key;
     b.setAttribute("aria-expanded", String(active));
     if (active && narrow.matches) b.after($("review"));
   }
   if (!narrow.matches || !key) $("workspace").append($("review"));
-  reviewPlan(p);
+  if (!p) return reviewPlan(null);
+  const view = $("review");
+  view.hidden = false;
+  view.replaceChildren(node("p", "empty", "Loading request…"));
+  fetchDetail(p).then(detail => {
+    if (revision === selectionRevision) reviewPlan(detail);
+  }).catch(() => {
+    if (revision !== selectionRevision) return;
+    view.replaceChildren(node("p", "empty", "Request changed or unavailable. Refresh and review again."));
+    STATE.detailFailed = true;
+    $("retry").hidden = false;
+  });
 }
 
 function updateDeadlines() {
-  const requests = new Map([...$("requests").querySelectorAll("button")].map(b => [b.dataset.focus, b]));
-  const rows = STATE.plans.concat((STATE.tracker?.escalations || []).map(e => ({...e, remote: true})));
-  for (const p of rows) {
-    const key = planKey(p);
-    const b = requests.get(key);
-    if (!b) continue;
-    const when = b.querySelector(".when");
-    const urgent = deadline(p) - Date.now() / 1000 <= 300;
-    when.className = "when " + (urgent ? "urgent" : "hint");
-    when.textContent = timeLeft(p);
-    if (STATE.selected === key && deadline(p) <= Date.now() / 1000 && $("review").querySelector(".primary")) {
-      renderInbox();
-      return;
-    }
+  if (Date.now() / 1000 >= nextDeadline) return renderInbox();
+  for (const when of $("requests").querySelectorAll("[data-deadline]")) {
+    const expires_at = Number(when.dataset.deadline);
+    when.textContent = timeLeft({remote: true, expires_at});
+    when.className = "when " + (expires_at - Date.now() / 1000 <= 300 ? "urgent" : "hint");
   }
 }
 
 function renderInbox() {
-  const all = STATE.plans.concat((STATE.tracker?.escalations || []).map(e => ({...e, remote: true})));
+  let all = STATE.plans.concat((STATE.tracker?.escalations || []).map(e => ({...e, remote: true})));
+  nextDeadline = Infinity;
+  if (intent && ["queue", "activity"].includes(STATE.page)) {
+    const {plan, error} = resolveIntent(all);
+    $("link-status").hidden = false;
+    $("link-message").textContent = error || "Linked request · " + plan.plan_id;
+    all = plan ? [plan] : [];
+    STATE.selected = plan ? planKey(plan) : "";
+    STATE.group = plan && pending(plan) && approvalBlock(plan) ? "waiting" : "review";
+    STATE.page = plan && !pending(plan) ? "activity" : "queue";
+    $("queue").hidden = $("activity").hidden = true;
+    $("page-title").textContent = "Linked request";
+    $("activity-query").value = $("activity-state").value = "";
+  }
   const review = [], waiting = [], activity = [];
   for (const p of all) {
     if (!pending(p)) activity.push(p);
-    else if (delegated(p) || p.delivery_status) waiting.push(p);
-    else review.push(p);
+    else if (approvalBlock(p)) waiting.push(p);
+    else {
+      nextDeadline = Math.min(nextDeadline, deadline(p));
+      review.push(p);
+    }
   }
   $("count").textContent = $("review-total").textContent = review.length;
   $("waiting-total").textContent = waiting.length;
@@ -603,8 +689,28 @@ function renderInbox() {
     const list = $("requests");
     $("workspace").append($("review"));
     list.replaceChildren();
-    if (!rows.length) list.append(node("p", "empty", history ? "No matching activity."
-      : STATE.group === "waiting" ? "No decisions in transit." : "No requests to review."));
+    const index = rows.findIndex(p => planKey(p) === STATE.selected);
+    if (index >= 0) offset = Math.floor(index / pageSize) * pageSize;
+    if (offset >= rows.length) offset = 0;
+    if (rows.length > pageSize) {
+      const bar = node("div", "row");
+      const move = direction => {
+        if (STATE.busy) return;
+        offset += pageSize * direction;
+        STATE.selected = null;
+        list.scrollTop = 0;
+        renderInbox();
+      };
+      const prev = el("button", {onClick: () => move(-1)}, "Previous");
+      const next = el("button", {onClick: () => move(1)}, "Next");
+      prev.disabled = !offset;
+      next.disabled = offset + pageSize >= rows.length;
+      bar.append(prev, (offset + 1) + "–" + Math.min(offset + pageSize, rows.length) + " of " + rows.length, next);
+      list.append(bar);
+      rows = rows.slice(offset, offset + pageSize);
+    }
+    if (!rows.length && !intent) list.append(node("p", "empty", history ? "No matching activity."
+      : STATE.group === "waiting" ? "No waiting requests." : "No requests to review."));
     for (const p of rows) {
       const key = planKey(p);
       const button = el("button", {
@@ -616,8 +722,12 @@ function renderInbox() {
       });
       const subject = node("span", "subject");
       subject.append(icon(p.public_hostname ? "globe" : p.action === "vm_power" ? "server" : "file"), actionName(p));
-      const urgent = !history && deadline(p) - Date.now() / 1000 <= 300;
-      button.append(subject, node("span", "when " + (urgent ? "urgent" : "hint"), history ? human(p.state) : timeLeft(p)),
+      const timed = !history && !approvalBlock(p);
+      const urgent = timed && deadline(p) - Date.now() / 1000 <= 300;
+      const when = node("span", "when " + (urgent ? "urgent" : "hint"), history ? human(p.state)
+        : timed ? timeLeft(p) : p.delivery_status ? "" : deadline(p) <= Date.now() / 1000 ? "Ended" : "Waiting");
+      if (timed) when.dataset.deadline = deadline(p);
+      button.append(subject, when,
         node("span", "target", target(p)), node("span", "origin meta", p.enclave_id + " · " +
           (history ? fmtTime(p.updated_at) : stageLabel(p))));
       list.append(button);
@@ -684,7 +794,27 @@ function renderAudit() {
   redraw($("events"), () => {
     const list = $("events");
     list.replaceChildren();
-    if (!rows.length) list.append(node("p", "empty", events ? "No matching events." : "Events unavailable."));
+    const index = rows.findIndex(p => planKey(p) === STATE.selected);
+    if (index >= 0) offset = Math.floor(index / pageSize) * pageSize;
+    if (offset >= rows.length) offset = 0;
+    if (rows.length > pageSize) {
+      const bar = node("div", "row");
+      const move = direction => {
+        if (STATE.busy) return;
+        offset += pageSize * direction;
+        STATE.selected = null;
+        list.scrollTop = 0;
+        renderInbox();
+      };
+      const prev = el("button", {onClick: () => move(-1)}, "Previous");
+      const next = el("button", {onClick: () => move(1)}, "Next");
+      prev.disabled = !offset;
+      next.disabled = offset + pageSize >= rows.length;
+      bar.append(prev, (offset + 1) + "–" + Math.min(offset + pageSize, rows.length) + " of " + rows.length, next);
+      list.append(bar);
+      rows = rows.slice(offset, offset + pageSize);
+    }
+    if (!rows.length && !intent) list.append(node("p", "empty", events ? "No matching events." : "Events unavailable."));
     for (const ev of rows) {
       const item = disclosure(ev.enclave_id + "/" + ev.event_id,
         [human(ev.event_type), ev.enclave_id, ev.principal_id].filter(Boolean).join(" · "), facts([
@@ -719,6 +849,7 @@ function renderEnclaves() {
 }
 
 function display() {
+  if (intent && ["queue", "activity"].includes(STATE.page)) STATE.page = "queue";
   const me = STATE.me;
   $("estate-link").hidden = !me.is_estate_tracker;
   $("audit-source").hidden = !me.is_estate_tracker;
@@ -746,6 +877,9 @@ function display() {
 }
 
 function resetSession() {
+  selectionRevision++;
+  offset = 0;
+  $("link-status").hidden = true;
   Object.assign(STATE, {me: null, selected: null, plans: [], audit: [], tracker: null, page: "queue", group: "review", ready: false});
   for (const id of ["navigation", "app-shell", "account", "login-card"]) $(id).hidden = true;
   for (const id of ["review", "requests", "keys", "events", "heartbeats", "deployment", "user-badge",
@@ -796,16 +930,17 @@ async function refreshAll(afterOperation = false) {
     $("user-badge").textContent = me.principal_id + " · " + me.auth_method;
     const needAudit = STATE.page === "audit";
     const [plans, tracker, audit] = await Promise.all([
-      api("GET", "/api/plans"),
-      me.is_estate_tracker && me.tracker_configured ? api("GET", "/api/tracker").catch(() => null) : null,
+      api("GET", "/api/plans?view=summary"),
+      me.is_estate_tracker && me.tracker_configured ? api("GET", needAudit ? "/api/tracker" : "/api/tracker?view=summary").catch(() => null) : null,
       needAudit ? api("GET", "/api/audit").catch(() => null) : null,
     ]);
     if (stale()) return;
     // Avoid replacing the DOM while someone reads or selects unchanged evidence.
-    const changed = !STATE.ready || JSON.stringify(STATE.me) !== JSON.stringify(me)
+    const changed = STATE.detailFailed || !STATE.ready || JSON.stringify(STATE.me) !== JSON.stringify(me)
       || JSON.stringify(STATE.plans) !== JSON.stringify(plans.plans)
       || JSON.stringify(STATE.tracker?.escalations) !== JSON.stringify(tracker?.escalations);
     STATE.me = me;
+    STATE.detailFailed = false;
     STATE.plans = plans.plans;
     STATE.tracker = tracker;
     STATE.audit = audit?.events;
@@ -844,7 +979,19 @@ function preference(name) {
 preference("theme");
 preference("density");
 $("btn-passkey-login").onclick = () => run(doPasskeyLogin);
-$("btn-oidc").onclick = () => { if (!STATE.busy) location.assign("/auth/oidc/login"); };
+$("btn-oidc").onclick = () => {
+  if (STATE.busy) return;
+  try { sessionStorage.setItem("approval-query", location.search); }
+  catch { return setBanner("Allow tab storage to preserve your request through sign-in.", "err"); }
+  location.assign("/auth/oidc/login");
+};
+$("return-inbox").onclick = () => {
+  if (STATE.busy) return;
+  clearIntent();
+  STATE.page = "queue";
+  STATE.group = "review";
+  display();
+};
 $("btn-logout").onclick = () => run(doLogout);
 $("enroll").onsubmit = e => {
   e.preventDefault();
@@ -854,6 +1001,7 @@ $("btn-refresh").onclick = $("retry").onclick = () => refreshAll();
 for (const btn of document.querySelectorAll("[data-page]")) {
   btn.onclick = () => {
     if (!STATE.ready || STATE.busy) return;
+    clearIntent();
     STATE.page = btn.dataset.page;
     STATE.selected = null;
     $("requests").scrollTop = 0;
@@ -866,6 +1014,7 @@ for (const btn of document.querySelectorAll("[data-page]")) {
 for (const btn of document.querySelectorAll("[data-group]")) {
   btn.onclick = () => {
     if (STATE.busy) return;
+    offset = 0;
     STATE.group = btn.dataset.group;
     $("requests").scrollTop = 0;
     STATE.selected = null;
@@ -879,5 +1028,6 @@ $("activity-query").oninput = $("activity-state").onchange = () => {
 $("audit-query").oninput = $("audit-source").onchange = renderAudit;
 narrow.addEventListener("change", () => { if (STATE.ready) renderInbox(); });
 refreshAll();
+setInterval(() => { if (STATE.ready && !STATE.busy && STATE.page === "queue") updateDeadlines(); }, 1000);
 setInterval(() => { if (STATE.ready && !STATE.refreshing && !document.hidden) refreshAll(); }, 15000);
 document.addEventListener("visibilitychange", () => { if (STATE.ready && !document.hidden) refreshAll(); });

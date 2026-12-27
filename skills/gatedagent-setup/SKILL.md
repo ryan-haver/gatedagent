@@ -17,11 +17,13 @@ Determine:
    - `production-ha` (3 separate Linux hosts/VMs per enclave with `rqlite`, Direct-TLS Keepalived VIP, 2–3 independent hubs, and `lego` zero-SSH CSR cert renewal)
 2. **Primary enclave ID** (default: `primary`), **portal FQDN** (e.g., `approve.example.com`), and **admin principal ID** (e.g., `alice`).
 3. **Optional tenant enclaves** (for two-stage escalation): `enclave_id:portal_fqdn:owner_id` (repeatable).
-4. **Optional OIDC provider** (Pocket ID, Keycloak, Authentik, Okta, Auth0, etc.): issuer URL, client ID, client secret, and `sub` → `principal_id` mapping. (OIDC is optional; offline passkey-only login always works.)
+4. **First-enrollment OIDC provider** (Pocket ID, Keycloak, Authentik, Okta, Auth0, etc.): issuer URL, client ID, client secret, and `sub` → `principal_id` mapping. Use SSO for first enrollment. Passkey-only sign-in requires an active credential.
 
 ## 2. Automated Installation Steps
 
-### Option A — Docker Compose Quickstart (Recommended First Test)
+### Option A — Docker Compose service smoke test
+
+For first access follow `docs/QUICKSTART.md#first-sign-in`. Match the hostname and callback on HTTPS port 443. Hand off the setup code privately within 30 minutes.
 ```bash
 GATEDAGENT_DOMAIN="<portal-fqdn>" GATEDAGENT_ADMIN="<admin>" \
   docker compose -f deploy/docker-compose.quickstart.yml up --build -d

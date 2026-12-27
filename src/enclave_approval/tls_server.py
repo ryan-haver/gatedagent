@@ -153,6 +153,8 @@ class BoundedTLSThreadingHTTPServer(ThreadingHTTPServer):
     ) -> None:
         self._ssl_lock = threading.Lock()
         self._reload_lock = threading.Lock()
+        self._stop_reload = threading.Event()
+        self._watcher = None
         self._ssl_context = ssl_context
         self._tls_cert_path = Path(tls_cert_path) if tls_cert_path else None
         self._tls_key_path = Path(tls_key_path) if tls_key_path else None
@@ -168,8 +170,14 @@ class BoundedTLSThreadingHTTPServer(ThreadingHTTPServer):
         self._src_counts: Dict[str, int] = defaultdict(int)
         super().__init__(server_address, RequestHandlerClass)
         if self._cert_spool_path and self._tls_cert_path and self._tls_key_path and self._expected_fqdn:
-            t = threading.Thread(target=self._cert_watch_loop, daemon=True)
-            t.start()
+            self._watcher = threading.Thread(target=self._cert_watch_loop, daemon=True)
+            self._watcher.start()
+
+    def server_close(self) -> None:
+        self._stop_reload.set()
+        if self._watcher:
+            self._watcher.join(timeout=5)
+        super().server_close()
 
     def reload_spooled_cert_once(self) -> Tuple[bool, str]:
         """Validate ALL spooled public cert candidates inside portal process and atomically install newest trusted chain (Q5/B1)."""
@@ -251,7 +259,7 @@ class BoundedTLSThreadingHTTPServer(ThreadingHTTPServer):
             return True, "RELOADED"
 
     def _cert_watch_loop(self) -> None:
-        while True:
+        while not self._stop_reload.is_set():
             try:
                 ok, msg = self.reload_spooled_cert_once()
                 if ok:
@@ -260,7 +268,7 @@ class BoundedTLSThreadingHTTPServer(ThreadingHTTPServer):
                     print(f"enclave-portal cert reload skipped ({self._expected_fqdn}): {msg}", file=sys.stderr, flush=True)
             except Exception as exc:
                 print(f"enclave-portal cert watcher error ({self._expected_fqdn}): {exc}", file=sys.stderr, flush=True)
-            time.sleep(30.0)
+            self._stop_reload.wait(30.0)
 
     def process_request(self, request: socket.socket, client_address) -> None:
         src_ip = str(client_address[0]) if client_address else "unknown"

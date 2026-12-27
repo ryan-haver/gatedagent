@@ -338,16 +338,20 @@ class BaseApprovalStore:
         return int(rows[0]["seq"]), str(rows[0]["event_hash"])
 
     def _pending_outbox_count(self) -> int:
-        """Measure backlog on the healthiest hub (Q3 consensus); falls back to legacy event_outbox if no hub watermarks exist."""
-        hub_rows = self._query("SELECT hub_id, acked_seq FROM hub_delivery_state")
-        if hub_rows or self.configured_hub_ids:
-            head_seq, _ = self._stream_head(self.policy.enclave_id)
-            acked_map = {str(r["hub_id"]): int(r["acked_seq"]) for r in hub_rows}
-            ids = self.configured_hub_ids or tuple(acked_map.keys())
-            best_acked = max((acked_map.get(hid, 0) for hid in ids), default=0)
-            return max(0, head_seq - best_acked)
-        rows = self._query("SELECT COUNT(*) AS c FROM event_outbox WHERE delivered_at = 0")
-        return int(rows[0]["c"]) if rows else 0
+        """Only configured destinations exert backpressure. History remains replayable."""
+        if not self.configured_hub_ids:
+            return 0
+        head_seq, _ = self._stream_head(self.policy.enclave_id)
+        rows = self._query("SELECT hub_id, acked_seq FROM hub_delivery_state")
+        acked = {str(r["hub_id"]): int(r["acked_seq"]) for r in rows}
+        return max(0, head_seq - max(acked.get(hid, 0) for hid in self.configured_hub_ids))
+
+    def record_sync_success(self, hub_id: str) -> None:
+        self._execute_batch([(
+            """INSERT INTO hub_delivery_state (hub_id, last_success_at) VALUES (?, ?)
+               ON CONFLICT(hub_id) DO UPDATE SET last_success_at=excluded.last_success_at, last_error=''""",
+            (hub_id, int(self._now())),
+        )])
 
     # --- Per-Hub Watermarks (No ledger_meta.version bump; conditional monotonic updates per Round-2 N4) ---
 
@@ -566,11 +570,6 @@ class BaseApprovalStore:
                    (event_id, stream_id, seq, prev_hash, event_hash, payload_json, occurred_at)
                    VALUES (?, ?, ?, ?, ?, ?, ?)""",
                 (ev_id, stream_id, next_seq, prev_hash, ev_hash, pjson, occurred_at),
-            ),
-            (
-                """INSERT INTO event_outbox (event_id, stream_id, seq, payload_json, created_at)
-                   VALUES (?, ?, ?, ?, ?)""",
-                (ev_id, stream_id, next_seq, pjson, occurred_at),
             ),
         ]
         return ev_id, stmts

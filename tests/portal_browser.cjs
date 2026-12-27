@@ -76,7 +76,18 @@ async function serve(route) {
     return route.fulfill({json: {ok: true, plan: base, delivery_status: "SUBMITTED"}});
   }
   if (url.pathname === "/api/tracker" && trackerDown) return route.fulfill({status: 503, json: {ok: false}});
-  const data = {"/api/me": me, "/api/plans": {plans}, "/api/audit": {events}, "/api/tracker": tracker}[url.pathname];
+  if (url.pathname === "/auth/oidc/login") {
+    me.authenticated = true;
+    return route.fulfill({body: "Simulated provider"});
+  }
+  if (url.pathname === "/api/review") {
+    const rows = url.searchParams.get("source") === "estate" ? tracker.escalations : plans;
+    const plan = rows.find(p => p.plan_id === url.searchParams.get("plan"));
+    return route.fulfill({json: {plan, version: "fixture"}});
+  }
+  const summaries = rows => rows.map(({params_json, ...row}) => ({...row, version: "fixture", has_params: true}));
+  const data = {"/api/me": me, "/api/plans": {plans: summaries(plans)}, "/api/audit": {events},
+    "/api/tracker": {...tracker, escalations: summaries(tracker.escalations)}}[url.pathname];
   return data ? route.fulfill({json: data}) : route.abort();
 }
 
@@ -101,7 +112,10 @@ async function verify(page) {
     await page.evaluate(() => refreshAll());
   };
   const visible = selector => page.locator(selector).isVisible();
-  const text = selector => page.locator(selector).innerText();
+  const text = async selector => {
+    if (selector.startsWith("#review")) await page.waitForSelector("#review h2");
+    return page.locator(selector).innerText();
+  };
   const size = width => page.setViewportSize({width, height: 850});
   await page.goto(origin);
   await page.waitForSelector("#review h2");
@@ -190,6 +204,7 @@ async function verify(page) {
   trackerDown = false;
   await refresh();
   await nav("queue");
+  await page.waitForSelector("#review .primary");
   await page.evaluate(() => {
     const button = document.querySelector("#review .primary");
     button.click();
@@ -262,6 +277,64 @@ async function verify(page) {
   await refresh();
   assert(await visible("#login-card"));
   assert.equal(await page.locator(".request").count(), 0);
+  plans[2].stage1_principal = "alex";
+  me.is_estate_tracker = true;
+  me.credentials = [credential];
+  base.state = "PENDING_PRIMARY";
+  delete remote.delivery_status;
+  await page.goto(origin + "/?plan=" + base.plan_id);
+  await page.click("#btn-oidc");
+  await page.waitForURL("**/auth/oidc/login");
+  await page.goto(origin + "/#oidc-return");
+  assert.match(await text("#review"), /Restart VM/);
+  assert.equal(await page.locator(".request").count(), 1);
+  await page.goto(origin + "/?plan=" + remote.plan_id + "&enclave=studio&stage=secondary");
+  assert.match(await text("#review"), /Open public access/);
+  plans.push({...base, plan_id: remote.plan_id});
+  await page.goto(origin + "/?plan=" + remote.plan_id);
+  await page.waitForSelector("#return-inbox");
+  assert.match(await text("#link-message"), /Ambiguous/);
+  assert.equal(await page.locator("#review button, .request").count(), 0);
+  plans.pop();
+  for (const query of ["?cs=cs_1234567890abcdef", "?plan=missing", "?plan=pln_0000000000000099",
+    "?plan=" + base.plan_id + "&stage=secondary", "?plan=" + base.plan_id + "&plan=" + remote.plan_id]) {
+    await page.goto(origin + "/" + query);
+    await page.waitForSelector("#return-inbox");
+    await refresh();
+    assert.equal(await page.locator("#review button, .request").count(), 0);
+  }
+  await page.goto(origin + "/?plan=" + plans[1].plan_id);
+  assert.match(await text("#review"), /Executed/);
+  await page.goto(origin + "/?plan=" + plans[2].plan_id);
+  assert.match(await text("#review"), /different approver/);
+  assert.equal(await text("#count"), "0");
+  credential.status = "PENDING";
+  await page.goto(origin + "/?plan=" + base.plan_id);
+  assert.match(await text("#review"), /active passkey/);
+  credential.status = "ACTIVE";
+  base.stage1_expires_at = Date.now() / 1000 + 2;
+  await refresh();
+  await page.waitForSelector("#review .primary");
+  await page.waitForFunction(() => document.querySelector("#review").innerText.includes("window has closed"));
+  assert.equal(await text("#count"), "0");
+  assert(!await visible("#review .primary"));
+  base.stage1_expires_at = now + 540;
+  await page.click("#return-inbox");
+  for (const size of [50, 500, 5000]) {
+    plans.length = 0;
+    for (let i = 0; i < size; i++) plans.push({...base, plan_id: "pln_" + (100+i).toString(16).padStart(16, "0")});
+    const start = Date.now();
+    await refresh();
+    await nav("queue");
+    await page.waitForSelector("#review h2");
+    assert.equal(await page.locator(".request").count(), 50);
+    await page.getByText("Next", {exact: true}).click();
+    await page.waitForSelector("#review h2");
+    const selected = await text("#review code");
+    await refresh();
+    assert.equal(await text("#review code"), selected);
+    console.log(size, "requests, refresh + select + refresh (ms)", Date.now() - start);
+  }
   assert.deepEqual(errors, []);
 }
 

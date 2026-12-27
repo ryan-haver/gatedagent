@@ -17,23 +17,30 @@ $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 
 Write-Host "==> Checking Python >= 3.11"
 python -c "import sys; assert sys.version_info >= (3, 11), f'Python >=3.11 required, found {sys.version}'"
+if ($LASTEXITCODE -ne 0) { throw "GatedAgent installation failed with exit code $LASTEXITCODE" }
 
 Write-Host "==> Creating virtual environment at $Prefix\venv"
 New-Item -ItemType Directory -Force -Path $Prefix | Out-Null
 python -m venv "$Prefix\venv"
+if ($LASTEXITCODE -ne 0) { throw "GatedAgent installation failed with exit code $LASTEXITCODE" }
 
 $Pip = "$Prefix\venv\Scripts\pip.exe"
 $Cli = "$Prefix\venv\Scripts\gatedagent.exe"
 
 & $Pip install --upgrade pip | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "GatedAgent installation failed with exit code $LASTEXITCODE" }
 & $Pip install $RepoRoot | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "GatedAgent installation failed with exit code $LASTEXITCODE" }
 
 if ($InitDir) {
   Write-Host "==> Generating deployment bundle in $InitDir"
   & $Cli init --out $InitDir --domain $Domain --admin $Admin --peers $Peers --hubs $Hubs
+  if ($LASTEXITCODE -ne 0) { throw "GatedAgent installation failed with exit code $LASTEXITCODE" }
   & $Cli doctor --dir $InitDir
+  if ($LASTEXITCODE -ne 0) { throw "GatedAgent doctor failed with exit code $LASTEXITCODE" }
 } else {
   & $Cli doctor
+  if ($LASTEXITCODE -ne 0) { throw "GatedAgent doctor failed with exit code $LASTEXITCODE" }
 }
 
 Write-Host "==> Installed! Binaries are in: $Prefix\venv\Scripts"

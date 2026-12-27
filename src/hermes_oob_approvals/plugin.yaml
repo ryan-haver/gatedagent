@@ -7,6 +7,7 @@ default_config:
   estate: primary
   profile_role: admin
   approve_base_url: "https://approve.example.com"
+  change_session_base_url: ""
   auto_wait_enabled: true
   auto_wait_timeout: 180
   post_approval_card: true

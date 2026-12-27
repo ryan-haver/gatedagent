@@ -2,7 +2,7 @@
 
 ## 1. Initial Administrator Bootstrap (Zero CLI Required After Install)
 
-1. Configure OIDC (`oidc.json`) and navigate to `https://<portal-fqdn>/`.
+1. Follow the [first sign-in checklist](QUICKSTART.md#first-sign-in). The setup code expires 30 minutes after creation. Configure OIDC (`oidc.json`) and navigate to `https://<portal-fqdn>/`.
 2. Sign in via your OIDC / SSO provider (Pocket ID, Keycloak, Authentik, Okta, etc.) as the configured primary admin principal. *(Once your first passkey is enrolled, offline LAN passkey-only login works even if your OIDC provider is unreachable.)*
 3. Open **Passkeys**, name your device, enter the one-time setup code from `tokens/<enclave>/bootstrap.token`, and click **Add passkey**.
 4. Tap your hardware security key or synced platform passkey (User Verification required).

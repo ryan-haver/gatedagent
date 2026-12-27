@@ -144,13 +144,15 @@ def _make_store(
 
 
 def _load_hubs_for_portal(args: argparse.Namespace) -> List[HubClient]:
-    if args.hubs_config and Path(args.hubs_config).is_file():
+    if args.hubs_config:
         return load_hub_clients(
             Path(args.hubs_config),
             default_client_cert=Path(args.hub_cert) if args.hub_cert else None,
             default_client_key=Path(args.hub_key) if args.hub_key else None,
             default_ca_cert=Path(args.hub_ca) if args.hub_ca else None,
         )
+    if args.hub_url and not (args.hub_cert and args.hub_key and args.hub_ca):
+        raise ValueError("HUB_MTLS_CONFIGURATION_REQUIRED")
     if args.hub_url and args.hub_cert and args.hub_key and args.hub_ca:
         return [HubClient(
             args.hub_url,
@@ -164,7 +166,7 @@ def _load_hubs_for_portal(args: argparse.Namespace) -> List[HubClient]:
 
 
 def _load_hubs_for_sync(args: argparse.Namespace) -> List[HubClient]:
-    if args.hubs_config and Path(args.hubs_config).is_file():
+    if args.hubs_config:
         return load_hub_clients(
             Path(args.hubs_config),
             default_client_cert=Path(args.client_cert) if args.client_cert else None,
@@ -196,10 +198,12 @@ def _cmd_portal(args: argparse.Namespace) -> int:
         if args.broker_token_file
         else os.environ.get("ENCLAVE_BROKER_TOKEN", "")
     )
-    receipt_key_pem = Path(args.receipt_key).read_bytes() if args.receipt_key and Path(args.receipt_key).is_file() else None
+    receipt_key_pem = Path(args.receipt_key).read_bytes() if args.receipt_key else None
     oidc_cfg: Optional[OIDCConfig] = None
-    if args.oidc_config and Path(args.oidc_config).is_file():
+    if args.oidc_config:
         oidc_cfg = OIDCConfig.from_dict(json.loads(Path(args.oidc_config).read_text(encoding="utf-8")))
+        if oidc_cfg.redirect_uri != f"https://{pol.portal_fqdn}/auth/oidc/callback":
+            raise ValueError("OIDC_REDIRECT_URI_MISMATCH")
     tls_enabled = bool(args.tls_cert and args.tls_key)
     app = PortalApp(
         pol,
@@ -211,6 +215,7 @@ def _cmd_portal(args: argparse.Namespace) -> int:
         oidc_config=oidc_cfg,
         hub_clients=hub_clients or None,
         tracker_db_path=Path(args.tracker_db) if args.tracker_db else None,
+        expected_enclaves=args.expected_enclave,
         secure_cookies=tls_enabled,
         allow_admin_bootstrap=False,
         bootstrap_token_file=Path(args.bootstrap_token_file) if args.bootstrap_token_file else None,
@@ -230,7 +235,8 @@ def _cmd_portal(args: argparse.Namespace) -> int:
         f"gatedagent portal ({pol.enclave_id}/{args.peer_kid}, hubs={len(hub_clients)}) listening on {scheme}://{args.bind}:{args.port}",
         flush=True,
     )
-    srv.serve_forever()
+    with srv:
+        srv.serve_forever()
     return 0
 
 
@@ -240,8 +246,15 @@ def _cmd_hub_sync(args: argparse.Namespace) -> int:
     store = _make_store(args, pol, configured_hub_ids=[h.hub_id for h in hubs])
     ev_key = Path(args.event_key).read_bytes()
     primary_pol: Optional[EnclavePolicy] = None
-    if args.primary_policy and Path(args.primary_policy).is_file():
+    if args.primary_policy:
         primary_pol = _load_policy(Path(args.primary_policy))
+    if not hubs or len({h.hub_id for h in hubs}) != len(hubs):
+        raise ValueError("UNIQUE_HUBS_REQUIRED")
+    if not pol.is_primary and any(pol.is_two_stage(a) for a in pol.actions):
+        if not primary_pol or not primary_pol.is_primary:
+            raise ValueError("PRIMARY_POLICY_REQUIRED_FOR_TWO_STAGE")
+    if bool(args.tracker_db) != bool(args.policies_dir):
+        raise ValueError("TRACKER_DB_AND_POLICIES_DIR_REQUIRED_TOGETHER")
     tracker_db_path = Path(args.tracker_db) if args.tracker_db else None
     tracker = None
     if tracker_db_path and args.policies_dir:
@@ -249,6 +262,8 @@ def _cmd_hub_sync(args: argparse.Namespace) -> int:
         for pfile in sorted(Path(args.policies_dir).glob("*.json")):
             ep = _load_policy(pfile)
             pols[ep.enclave_id] = ep
+        if not pols or not pol.is_primary:
+            raise ValueError("PRIMARY_TRACKER_POLICIES_REQUIRED")
         tracker = EstateTrackerDB(tracker_db_path, pols)
     cert_spool_path = Path(args.cert_spool_path) if args.cert_spool_path else None
 
@@ -258,38 +273,52 @@ def _cmd_hub_sync(args: argparse.Namespace) -> int:
             "hub_id": hid, "sent": 0, "hb": None, "s2_flushed": 0,
             "s2_applied": 0, "tracker": None, "cert_pulled": False, "error": "",
         }
+        errors: List[str] = []
         try:
             res["sent"] = flush_hub_outbox_once(
-                store, hub, event_key_pem=ev_key, event_kid=args.event_kid, peer_id=args.peer_kid
+                store, hub, event_key_pem=ev_key, event_kid=args.event_kid, peer_id=args.peer_kid, errors=errors
             )
-        except Exception as exc:
-            res["error"] = str(exc)
-            try:
-                store.record_hub_error(hub_id=hid, error=str(exc))
-            except Exception:
-                pass
+        except Exception:
+            errors.append("outbox")
         if do_hb:
             try:
-                res["hb"] = send_heartbeat_once(store, hub, event_key_pem=ev_key, event_kid=args.event_kid)
-            except Exception as exc:
-                res["hb"] = {"ok": False, "error": str(exc)}
+                res["hb"] = {"ok": bool(send_heartbeat_once(
+                    store, hub, event_key_pem=ev_key, event_kid=args.event_kid).get("ok"))}
+            except Exception:
+                res["hb"] = {"ok": False}
+            if not res["hb"]["ok"]:
+                errors.append("heartbeat")
         if pol.is_primary:
             try:
-                res["s2_flushed"] = flush_stage2_decisions_once(store, [hub], tracker_db_path=tracker_db_path)
+                res["s2_flushed"] = flush_stage2_decisions_once(
+                    store, [hub], tracker_db_path=tracker_db_path, errors=errors)
             except Exception:
-                pass
+                errors.append("stage2_publish")
             if tracker is not None:
                 try:
-                    res["tracker"] = tracker.poll_once(hub)
+                    tr = tracker.poll_once(hub)
                 except Exception:
-                    res["tracker"] = {"hub_ok": False, "verified": 0, "rejected": 0, "escalations": 0, "forks": 0}
+                    tr = {"hub_ok": False}
+                res["tracker"] = tr
+                if not tr.get("hub_ok") or tr.get("forks") or tr.get("rejected"):
+                    errors.append("tracker")
         if do_cert and cert_spool_path:
             try:
                 res["cert_pulled"] = pull_peer_cert_once(
-                    [hub], fqdn=pol.portal_fqdn, peer_kid=args.peer_kid, spool_path=cert_spool_path
+                    [hub], fqdn=pol.portal_fqdn, peer_kid=args.peer_kid, spool_path=cert_spool_path, errors=errors
                 )
             except Exception:
-                pass
+                errors.append("certificate")
+        res["last_success_at"] = None
+        try:
+            if errors:
+                store.record_hub_error(hub_id=hid, error=",".join(sorted(set(errors))))
+            else:
+                store.record_sync_success(hid)
+            res["last_success_at"] = store.get_hub_delivery_state(hid)["last_success_at"] or None
+        except Exception:
+            errors.append("watermark")
+        res["error"] = ",".join(sorted(set(errors)))
         return res
 
     if args.once:
@@ -298,8 +327,9 @@ def _cmd_hub_sync(args: argparse.Namespace) -> int:
             expired = store.expire_stale_plans()
             store.prune_expired_ephemeral()
         except Exception as exc:
-            print(json.dumps({"ok": False, "error": str(exc)}))
+            print(json.dumps({"ok": False, "status": "failed", "error": type(exc).__name__}))
             return 1
+        last_success = {}
         sent_by_hub: Dict[str, int] = {}
         hb_by_hub: Dict[str, object] = {}
         hub_errors: Dict[str, str] = {}
@@ -313,6 +343,7 @@ def _cmd_hub_sync(args: argparse.Namespace) -> int:
             for fut in concurrent.futures.as_completed(fmap):
                 r = fut.result()
                 hid = str(r["hub_id"])
+                last_success[hid] = r["last_success_at"]
                 sent_by_hub[hid] = int(r["sent"])
                 hb_by_hub[hid] = r["hb"]
                 if r["error"]:
@@ -329,13 +360,18 @@ def _cmd_hub_sync(args: argparse.Namespace) -> int:
                         t_totals["hubs_ok"] += 1
                     else:
                         t_totals["hubs_err"] += 1
+        pull_errors: List[str] = []
         if not pol.is_primary:
             try:
-                s2_applied = pull_stage2_decisions_once(store, hubs, primary_policy=primary_pol)
-            except Exception as exc:
-                hub_errors["stage2_pull"] = str(exc)
+                s2_applied = pull_stage2_decisions_once(store, hubs, primary_policy=primary_pol, errors=pull_errors)
+            except Exception:
+                pull_errors.append("stage2_pull")
+        status = "failed" if len(hub_errors) == len(hubs) else (
+            "degraded" if hub_errors or pull_errors else "healthy")
         print(json.dumps({
-            "ok": True,
+            "ok": status == "healthy", "status": status,
+            "last_success_at_by_hub": last_success,
+            "pull_errors": sorted(set(pull_errors)),
             "expired": expired,
             "outbox_sent": sum(sent_by_hub.values()),
             "outbox_sent_by_hub": sent_by_hub,
@@ -346,17 +382,18 @@ def _cmd_hub_sync(args: argparse.Namespace) -> int:
             "cert_pulled": cert_pulled,
             "hub_errors": hub_errors,
         }))
-        return 0
+        return {"healthy": 0, "degraded": 2, "failed": 1}[status]
 
     def _hub_worker(hub: HubClient) -> None:
-        last_hb = 0.0
-        last_cert = 0.0
+        last_hb = last_cert = float("-inf")
         while True:
             try:
                 now_m = time.monotonic()
                 do_hb = (now_m - last_hb) >= float(args.heartbeat_interval)
                 do_cert = bool(cert_spool_path) and (now_m - last_cert) >= float(args.cert_pull_interval)
                 r = _sync_single_hub(hub, do_hb=do_hb, do_cert=do_cert)
+                if r["error"] or do_hb:
+                    print(json.dumps(r), file=sys.stderr, flush=True)
                 if do_hb and isinstance(r.get("hb"), dict) and r["hb"].get("ok"):
                     last_hb = now_m
                 if do_cert and r.get("cert_pulled"):
@@ -373,7 +410,10 @@ def _cmd_hub_sync(args: argparse.Namespace) -> int:
             store.expire_stale_plans()
             store.prune_expired_ephemeral()
             if not pol.is_primary:
-                pull_stage2_decisions_once(store, hubs, primary_policy=primary_pol)
+                errors = []
+                pull_stage2_decisions_once(store, hubs, primary_policy=primary_pol, errors=errors)
+                if errors:
+                    print(json.dumps({"status": "degraded", "errors": sorted(set(errors))}), file=sys.stderr, flush=True)
         except Exception as exc:
             print(f"hub-sync[local-sweeper] warning: {exc}", file=sys.stderr, flush=True)
         time.sleep(args.interval)
@@ -435,7 +475,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             p.add_argument("--broker-token-file", default="")
             p.add_argument("--receipt-key", default="")
             p.add_argument("--receipt-kid", default="")
-            p.add_argument("--oidc-config", default="")
+            p.add_argument("--oidc-config", default=os.environ.get("GATEDAGENT_OIDC_CONFIG", ""))
+            p.add_argument("--expected-enclave", action="append", default=[])
             p.add_argument("--hub-url", default="")
             p.add_argument("--hub-cert", default="")
             p.add_argument("--hub-key", default="")

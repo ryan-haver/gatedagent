@@ -1,0 +1,12 @@
+# Layer over a lab stack with GATEDAGENT_PORT=443 and an absolute configuration file path.
+services:
+  portal:
+    environment:
+      GATEDAGENT_OIDC_CONFIG: /run/gatedagent/oidc.json
+    volumes:
+      - type: bind
+        source: ${GATEDAGENT_OIDC_FILE:?Provide an absolute path to the operator-managed OIDC configuration}
+        target: /run/gatedagent/oidc.json
+        read_only: true
+        bind:
+          create_host_path: false

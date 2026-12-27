@@ -2,6 +2,19 @@
 
 GatedAgent is built from the ground up to put a cryptographic FIDO2 passkey boundary between AI agents and privileged infrastructure.
 
+## Deployment responsibilities
+
+| Component | Owner | Responsibility |
+| --- | --- | --- |
+| Agent and Hermes plugin | Agent team | Propose a specific operation, show the pinned link, wait and report the result. Keep infrastructure credentials outside the agent. |
+| MCP gateway | Platform team, supplied separately | Authenticate the calling principal, authorize the tool, validate scope and route to the broker. Provide the stage/status/wait/apply or change-session tools your agents call. |
+| Single-plan portal and broker | Operations team | Deploy the supplied portal and integrate the durable claim journal with the isolated executor. The portal serves HTTP approval APIs. |
+| Ordered-session portal | Platform team, supplied separately | Show the session ID, revision, exact ordered operations, prior completed steps and operator limits. Collect the session grant and deliver it to the ledger. |
+| Ledger and domain worker | Infrastructure team | Run the ledger IPC service and integrate the worker library under separate Linux identities. Resolve reviewed tools, verify grants, record outcomes and reconcile with independent readback. |
+| Downstream MCP service | Service owner | Implement the approved tool, enforce scoped credentials and provide operation identifiers and reliable completion evidence. |
+
+The Compose lab provides the single-plan portal, storage and relay components. The gateway URL below is illustrative. The gateway and the session portal must agree on the pinned session link `https://sessions.example.com/?cs=<cs_id>`. Leave ordered tools disabled until that service is ready.
+
 ## 1. Framework-Agnostic Python Client (`OOBApprovalClient`)
 
 Any Python agent (LangGraph, CrewAI, AutoGen, custom automation) can stage actions and await out-of-band human approval without holding any signing keys:
@@ -37,6 +50,7 @@ plugins:
         estate: primary
         profile_role: admin
         approve_base_url: https://approve.example.com
+        change_session_base_url: https://sessions.example.com
         trusted_broker_servers:
           - ops_broker
         auto_wait_enabled: true
@@ -50,8 +64,14 @@ plugins:
 For ordered multi-step change workflows (`change_propose` → human passkey tap → `change_run_step` `1..N` → `change_amend` / `change_cancel`):
 - **`hitl_core`**: Cryptographic verification, canonical JSON, hard bounds, state machine, declarative 3-ring `TierPolicy` (`GATEDAGENT_TIER_POLICY=/etc/gatedagent/tier-policy.json`), and offline `.hitl.json` verification (`hitl verify bundle.hitl.json --trust /etc/gatedagent/trust.json`).
 - **`hitl_ledger`**: Network-less Unix-socket (`SO_PEERCRED`) ledger service separating gateway, approval portal, notifier, and domain worker UIDs.
-- **`hitl_mcp_proxy`**: Transparent MCP proxy that enforces HITL policies in front of upstream MCP servers.
+- **`hitl_mcp_proxy`**: Python worker adapter library for calling downstream tools after ledger and worker checks.
 - **`hitl_worker_sdk`**: Worker-side verifier that independently checks `/etc/gatedagent/FREEZE`, raw WebAuthn UV assertions, predecessor attestations, and single-use execution nonces.
+
+### Runnable offline example
+
+Run `python -m pytest -q tests/test_execution.py -k granted_session` after installing `.[dev]`. The [fixture](../tests/test_execution.py) registers a synthetic domain, resolves two operations, signs a test grant, submits one simulated change, interrupts reporting, restores the worker journal, reconciles by readback, amends and cancels the remaining work and verifies the evidence. Use the real portal for human approval and independent downstream observations for recovery.
+
+Both clients accept a matching integer JSON-RPC ID over JSON or SSE, capped at 2 MiB per reply. Prefer `structuredContent` with a boolean `ok` and an explicit `state`. JSON object text is also supported. Return `{"ok":true,"state":"reconciled"}` only after confirming the effect. A synchronous legacy adapter may omit the state if it returns only after completion. Explicit failure halts execution. Submitted, ambiguous, missing or malformed outcomes require readback. An accepted submission may have `ok=true` at the tool level. Inspect the worker outcome and ledger acknowledgment before announcing completion.
 
 ## 4. Portable Agent Skills
 

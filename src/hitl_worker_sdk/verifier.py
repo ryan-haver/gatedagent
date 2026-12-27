@@ -64,12 +64,15 @@ def classify_execution_outcome(exec_res: Any) -> str:
     """
     if not isinstance(exec_res, Mapping):
         return "outcome_unknown"
-    state = str(exec_res.get("state", "") or "")
-    if state in UNSETTLED_STATES:
+    state = exec_res.get("state", "")
+    if not isinstance(state, str) or type(exec_res.get("ok")) is not bool:
         return "outcome_unknown"
-    if exec_res.get("ok") and state in ("", "reconciled"):
-        return "succeeded"
-    return "failed"
+    state = state.strip().lower()
+    if state in UNSETTLED_STATES or state not in ("", "reconciled", "failed"):
+        return "outcome_unknown"
+    if state == "failed" or not exec_res["ok"]:
+        return "failed"
+    return "succeeded"
 
 
 class WorkerVerifier:

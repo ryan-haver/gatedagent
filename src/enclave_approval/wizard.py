@@ -432,7 +432,7 @@ def generate_deployment(
         "enclaves": generated_enclaves,
         "next_steps": [
             f"Run `gatedagent doctor --dir {out_dir}` to verify generated PKI and policies.",
-            f"Copy {out_dir / 'oidc.json.example'} to oidc.json and fill in your OIDC provider credentials (optional for local passkey-only login).",
+            f"Copy {out_dir / 'oidc.json.example'} to oidc.json and fill in your OIDC provider credentials (required for first enrollment, optional after passkey setup).",
             "Start the hub (`gatedagent-hub`) and portal (`gatedagent portal`), or launch via `deploy/docker-compose.quickstart.yml`.",
         ],
     }
