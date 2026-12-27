@@ -24,12 +24,12 @@ New-Item -ItemType Directory -Force -Path $Prefix | Out-Null
 python -m venv "$Prefix\venv"
 if ($LASTEXITCODE -ne 0) { throw "GatedAgent installation failed with exit code $LASTEXITCODE" }
 
-$Pip = "$Prefix\venv\Scripts\pip.exe"
+$VenvPython = "$Prefix\venv\Scripts\python.exe"
 $Cli = "$Prefix\venv\Scripts\gatedagent.exe"
 
-& $Pip install --upgrade pip | Out-Null
+& $VenvPython -m pip install --upgrade pip | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "GatedAgent installation failed with exit code $LASTEXITCODE" }
-& $Pip install $RepoRoot | Out-Null
+& $VenvPython -m pip install $RepoRoot | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "GatedAgent installation failed with exit code $LASTEXITCODE" }
 
 if ($InitDir) {
