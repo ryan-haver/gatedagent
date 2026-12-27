@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>GatedAgent · {display_name}</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <a href="#main" class="skip">Skip to workspace</a>
+  <header>
+    <div class="wrap bar">
+      <div class="brand">
+        <svg aria-hidden="true" viewBox="0 0 28 30" fill="none">
+          <path d="M3 25V8L14 2l11 6v17M9 22V12l5-3 5 3v10M14 16v12" stroke="currentColor" stroke-width="3.2" stroke-linejoin="round"/>
+        </svg>
+        GatedAgent
+      </div>
+      <div class="context">{display_name}<span>{hostname}</span></div>
+      <div class="end row" id="account" hidden>
+        <span id="user-badge"></span>
+        <button id="btn-logout">Sign out</button>
+      </div>
+    </div>
+    <nav class="wrap" aria-label="Workspace" id="navigation" hidden>
+      <button data-page="queue" aria-current="page">Approvals <span id="count" class="count"></span></button>
+      <button data-page="activity">Activity</button>
+      <button data-page="enclaves" id="estate-link" hidden>Enclaves</button>
+      <button data-page="audit">Audit log</button>
+      <button data-page="passkeys">Passkeys</button>
+      <button data-page="settings">Settings</button>
+    </nav>
+  </header>
+  <main id="main" class="wrap">
+    <div id="status-banner" class="message" role="status" aria-atomic="true">Checking session…</div>
+    <div id="connection" class="message err" role="alert"></div>
+    <button id="retry" hidden>Try again</button>
+    <section id="login-card" class="panel" hidden>
+      <h1>Sign in to GatedAgent</h1>
+      <p class="muted">Review requests for {display_name}. Each approval requires a fresh passkey verification.</p>
+      <div id="sso" hidden>
+        <button class="primary" id="btn-oidc">Continue with SSO</button>
+        <p class="hint">Use SSO to register your first passkey.</p>
+        <div class="divider">or</div>
+      </div>
+      <label for="login-principal">Account</label>
+      <select id="login-principal"></select>
+      <button id="btn-passkey-login">Sign in with a passkey</button>
+      <p class="hint">Local sign-in works when your identity provider is offline.</p>
+    </section>
+    <div id="app-shell" hidden>
+      <div class="heading row">
+        <h1 id="page-title" tabindex="-1">Approvals</h1>
+        <div class="row end"><span id="updated" class="hint"></span><button id="btn-refresh">Refresh</button></div>
+      </div>
+      <div id="tracker-warning" class="message warning" role="status"></div>
+      <div id="setup" class="notice row" hidden>
+        <span id="setup-text"></span><button data-page="passkeys" class="end">Manage passkeys</button>
+      </div>
+      <section id="queue" aria-label="Approvals">
+        <div class="switcher" role="group" aria-label="Approval status">
+          <button data-group="review" aria-pressed="true">Needs review <span class="count" id="review-total"></span></button>
+          <button data-group="waiting" aria-pressed="false">Waiting <span class="count" id="waiting-total"></span></button>
+        </div>
+      </section>
+      <section id="activity" hidden>
+        <label for="activity-query" class="sr">Search activity</label>
+        <div class="filters row">
+          <input type="search" id="activity-query" placeholder="Search plans, actions or enclaves">
+          <select id="activity-state" aria-label="Plan status"><option value="">All statuses</option></select>
+        </div>
+        <p class="hint">Active executions and the latest 50 completed plans per source. Select a plan to inspect its outcome.</p>
+      </section>
+      <div id="workspace" class="workspace">
+        <div id="requests" aria-label="Requests" role="group"></div>
+        <article id="review" aria-label="Selected request"></article>
+      </div>
+      <section id="enclaves" hidden>
+        <p class="muted">Latest tracker heartbeat from each enclave. A chain gap requires investigation even when a heartbeat is recent.</p>
+        <div id="heartbeats" class="grid"></div>
+      </section>
+      <section id="audit" hidden>
+        <div class="filters row">
+          <input id="audit-query" type="search" aria-label="Search audit log" placeholder="Search events, IDs, accounts or hashes">
+          <select id="audit-source" aria-label="Event source"><option value="local">Local ledger</option><option value="estate">Estate tracker</option></select>
+        </div>
+        <p class="hint" id="audit-total" role="status"></p>
+        <div id="events" class="panel"></div>
+      </section>
+      <section id="passkeys" hidden>
+        <div class="panel pad">
+          <h2>Add a passkey</h2>
+          <p id="pk-guide" class="muted"></p>
+          <form id="enroll">
+            <label>Device name<input id="pk-label" autocomplete="off" placeholder="Laptop or security key" maxlength="64" required></label>
+            <label id="bootstrap" hidden>One-time setup code<input id="pk-bootstrap" type="password" maxlength="128" autocomplete="off"></label>
+            <button class="primary" id="btn-enroll-pk">Add passkey</button>
+          </form>
+        </div>
+        <h2 class="subhead">Registered devices</h2>
+        <div id="keys" class="panel"></div>
+      </section>
+      <section id="settings" hidden>
+        <div class="panel pad">
+          <h2>Appearance</h2>
+          <div class="row preferences">
+            <label>Theme<select id="theme"><option value="auto">Use system setting</option><option value="dark">Dark</option><option value="light">Light</option></select></label>
+            <label>Queue density<select id="density"><option value="normal">Comfortable</option><option value="compact">Compact</option></select></label>
+          </div>
+          <p class="hint">Preferences apply to this browser.</p>
+        </div>
+        <div class="panel pad"><h2>Identity and deployment</h2><div id="deployment"></div></div>
+      </section>
+    </div>
+  </main>
+  <dialog id="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-body">
+    <h2 id="confirm-title"></h2><p id="confirm-body"></p>
+    <form method="dialog" class="row">
+      <button value="back" autofocus>Go back</button>
+      <button value="yes" class="danger end" id="confirm-action"></button>
+    </form>
+  </dialog>
+</body>
+</html>

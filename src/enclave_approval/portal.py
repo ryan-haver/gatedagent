@@ -44,6 +44,7 @@ from .events import sign_approval_denial, sign_approval_receipt
 from .hub_sync import HubClient
 from .oidc_client import OIDCConfig, build_authorize_url, exchange_code_and_get_principal, generate_pkce_pair
 from .policy import EnclavePolicy, canonical_json
+from .rqlite_store import RqliteApprovalStore
 from .storage import (
     ApprovalStoreError,
     BaseApprovalStore,
@@ -80,108 +81,11 @@ def _extract_cookie(cookie_header: str, name: str) -> Optional[str]:
     return None
 
 
-def _render_portal_html(policy: EnclavePolicy, peer_kid: str, is_estate_tracker: bool) -> str:
-    title = html.escape(f"{policy.display_name} — Approvals ({policy.portal_fqdn})")
-    enclave_esc = html.escape(policy.enclave_id)
-    peer_esc = html.escape(peer_kid)
-    pol_esc = html.escape(policy.policy_digest[:12])
-    tracker_section = (
-        """<section id="sec-tracker" class="hidden">
-  <div class="card">
-    <h2>Estate Enclave Heartbeats</h2>
-    <div id="hb-strip" class="strip"></div>
-  </div>
-  <div class="card">
-    <h2>Cross-Enclave Stage-2 Escalations (Requires Passkey Tap)</h2>
-    <table>
-      <thead><tr><th>Enclave</th><th>Plan ID</th><th>Action / Target</th><th>Stage 1</th><th>State</th><th>Decision</th></tr></thead>
-      <tbody id="esc-body"></tbody>
-    </table>
-  </div>
-  <div class="card">
-    <h2>Verified Hash-Chained Audit Feed</h2>
-    <table>
-      <thead><tr><th>Enclave</th><th>Seq</th><th>Plan</th><th>Event</th><th>Principal</th><th>Author / Signer</th><th>Chain</th><th>Time</th></tr></thead>
-      <tbody id="tracker-body"></tbody>
-    </table>
-  </div>
-</section>"""
-        if is_estate_tracker
-        else ""
+def _render_portal_html(policy: EnclavePolicy) -> str:
+    return (STATIC_DIR / "portal.html").read_text(encoding="utf-8").format(
+        display_name=html.escape(policy.display_name),
+        hostname=html.escape(policy.portal_fqdn),
     )
-    return f"""<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>{title}</title>
-  <link rel="stylesheet" href="/static/app.css">
-</head>
-<body>
-  <div class="wrap">
-    <header>
-      <div>
-        <h1>{title}</h1>
-        <div class="meta">Enclave: <b>{enclave_esc}</b> &bull; Peer: <code>{peer_esc}</code> &bull; Policy: <code>{pol_esc}</code></div>
-      </div>
-      <div class="badges">
-        <span class="badge">Direct TLSv1.3 &bull; FIDO2 WebAuthn UV &bull; 3-Voter Raft</span>
-        <span id="user-badge" class="badge">Checking session...</span>
-        <button id="btn-logout" class="btn secondary sm hidden" type="button">Sign Out</button>
-      </div>
-    </header>
-
-    <div id="status-banner" class="status-bar hidden"></div>
-
-    <section id="login-card" class="card hidden">
-      <h2>Sign In</h2>
-      <p class="muted">Use your OIDC / SSO identity provider to sign in and manage or enroll passkeys, or sign in directly with a local WebAuthn passkey (works on LAN even during an OIDC provider outage).</p>
-      <div class="row">
-        <button id="btn-oidc" class="btn" type="button">Sign In with OIDC / SSO</button>
-        <select id="login-principal" aria-label="Principal"></select>
-        <button id="btn-passkey-login" class="btn secondary" type="button">Sign In with Local Passkey (Offline LAN)</button>
-      </div>
-    </section>
-
-    <div id="app-shell" class="hidden">
-      <div class="tabs">
-        <button id="tab-queue" class="tab active" type="button">Pending Approvals</button>
-        <button id="tab-passkeys" class="tab" type="button">Passkeys &amp; Onboarding</button>
-        <button id="tab-tracker" class="tab hidden" type="button">Estate Tracker &amp; Stage 2</button>
-        <button id="btn-refresh" class="btn secondary sm" type="button">Refresh</button>
-      </div>
-
-      <section id="sec-queue" class="card">
-        <h2>Enclave Approval Queue</h2>
-        <p class="muted">Approving any action requires a fresh FIDO2 WebAuthn passkey verification bound to the exact plan parameters.</p>
-        <table>
-          <thead><tr><th>Plan ID</th><th>Action</th><th>Target / Hostname</th><th>State</th><th>Stage 1</th><th>Stage 2</th><th>Action</th></tr></thead>
-          <tbody id="plans-body"></tbody>
-        </table>
-      </section>
-
-      <section id="sec-passkeys" class="card hidden">
-        <h2>Passkey Enrollment &amp; Management (Zero-CLI)</h2>
-        <p class="muted">New users sign in via OIDC / SSO and enroll a passkey here. Credentials start as <code>PENDING_ACTIVATION</code> until an estate administrator activates them with a fresh passkey tap. Adding another passkey requires verifying an existing active passkey first. Initial enclave bootstrap requires a one-time out-of-band bootstrap code and permanently disarms after first activation.</p>
-        <div class="row">
-          <input id="pk-label" type="text" placeholder="Device label (e.g. MacBook TouchID, Pixel, YubiKey)" maxlength="64">
-          <input id="pk-bootstrap" class="hidden" type="password" placeholder="One-time Admin Bootstrap Code (initial setup only)" maxlength="128" autocomplete="off">
-          <button id="btn-enroll-pk" class="btn" type="button">Enroll New Passkey</button>
-        </div>
-        <div class="spacer-top">
-          <table>
-            <thead><tr><th>Principal (Role)</th><th>Label</th><th>Credential ID</th><th>Status</th><th>Sign Count</th><th>Controls</th></tr></thead>
-            <tbody id="pk-body"></tbody>
-          </table>
-        </div>
-      </section>
-
-      {tracker_section}
-    </div>
-  </div>
-  <script src="/static/app.js" defer></script>
-</body>
-</html>"""
 
 
 class PortalApp:
@@ -328,6 +232,29 @@ class PortalApp:
         sess = self.store.verify_session(stepup_token)
         return bool(sess and sess.get("auth_method") == "stepup" and sess.get("principal_id") == principal_id)
 
+    def _portal_plans(self) -> List[Dict[str, Any]]:
+        # One consistent read. Terminal history must never crowd out active work.
+        rows = self.store._query(
+            """SELECT * FROM plans
+               WHERE state IN ('PENDING_PRIMARY','PENDING_SECONDARY','APPROVED_READY','EXECUTING')
+                  OR plan_id IN (
+                      SELECT plan_id FROM plans
+                      WHERE state NOT IN ('PENDING_PRIMARY','PENDING_SECONDARY','APPROVED_READY','EXECUTING')
+                      ORDER BY updated_at DESC, plan_id LIMIT 50
+                  )
+               ORDER BY updated_at DESC, plan_id"""
+        )
+        for row in rows:
+            if row["policy_digest"] == self.policy.policy_digest:
+                row["execution_mode"] = self.policy.actions.get(row["action"], {}).get("execute")
+        return rows
+
+    def _local_events(self) -> List[Dict[str, Any]]:
+        rows = self.store._query(
+            "SELECT payload_json, event_hash FROM approval_events ORDER BY occurred_at DESC, id DESC LIMIT 100"
+        )
+        return [dict(json.loads(row["payload_json"]), event_hash=row["event_hash"]) for row in rows]
+
     def _read_tracker(self) -> Dict[str, Any]:
         if not self.tracker_db_path or not self.tracker_db_path.is_file():
             return {"ok": True, "heartbeats": [], "events": [], "escalations": [], "observed_at": int(time.time())}
@@ -377,7 +304,9 @@ class PortalApp:
                             e["local_decision"] = info["local_decision"]
                             e["delivery_status"] = info["delivery_status"]
                 except Exception:
-                    pass
+                    # Unknown delivery state must not offer another decision.
+                    for e in pending_escs:
+                        e["delivery_status"] = "STATUS_UNAVAILABLE"
                 return {"ok": True, "heartbeats": hbs, "events": evs, "escalations": escs, "observed_at": now}
             except sqlite3.OperationalError as exc:
                 last_exc = exc
@@ -778,11 +707,7 @@ class PortalApp:
                         return
 
                     if parsed.path == "/":
-                        doc = _render_portal_html(
-                            app.policy,
-                            app.peer_kid,
-                            is_estate_tracker=app.policy.is_primary,
-                        ).encode("utf-8")
+                        doc = _render_portal_html(app.policy).encode("utf-8")
                         self._send_bytes(HTTPStatus.OK, doc, "text/html; charset=utf-8")
                         return
 
@@ -872,10 +797,25 @@ class PortalApp:
                             "enclave_role": app.policy.enclave_role,
                             "oidc_enabled": app.oidc_config is not None,
                             "is_estate_tracker": app.policy.is_primary,
+                            "tracker_configured": bool(app.tracker_db_path and app.tracker_db_path.is_file()),
+                            "hub_configured": bool(app.hub_clients),
+                            "can_review_estate": is_admin and app.policy.is_primary,
+                            "can_review_primary": principal in app.policy.owner_principals,
+                            "can_review_secondary": principal in app.policy.secondary_principals,
+                            "peer_kid": app.peer_kid,
+                            "policy_digest": app.policy.policy_digest,
+                            "storage_backend": "rqlite" if isinstance(app.store, RqliteApprovalStore) else "SQLite",
                             "can_activate_passkeys": can_activate,
                             "bootstrap_available": (is_admin and app._bootstrap_token_ready()),
                             "credentials": [self._public_cred_view(c) for c in creds],
                         })
+                        return
+
+                    if parsed.path == "/api/audit":
+                        if not self._session():
+                            self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error_code": "AUTH_REQUIRED"})
+                            return
+                        self._send_json(HTTPStatus.OK, {"ok": True, "events": app._local_events()})
                         return
 
                     if parsed.path == "/api/plans":
@@ -884,7 +824,10 @@ class PortalApp:
                         if not is_broker and not sess:
                             self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error_code": "AUTH_REQUIRED"})
                             return
-                        rows = app.store._query("SELECT * FROM plans ORDER BY created_at DESC LIMIT 50")
+                        rows = (
+                            app.store._query("SELECT * FROM plans ORDER BY created_at DESC LIMIT 50")
+                            if is_broker else app._portal_plans()
+                        )
                         self._send_json(HTTPStatus.OK, {"ok": True, "enclave_id": app.policy.enclave_id, "plans": rows})
                         return
 

@@ -94,7 +94,7 @@ curl -sk https://127.0.0.1:8443/healthz
 curl -sk https://127.0.0.1:8443/healthz/deep
 ```
 
-Open **`https://127.0.0.1:8443/`** in your browser to explore the WebAuthn portal.
+Open **`https://127.0.0.1:8443/`** in your browser to explore the WebAuthn portal. See the [operator guide](./docs/PORTAL.md) for request review, activity, audit events and passkey management.
 
 To evaluate the **3-voter `rqlite` Raft + 2-hub HA topology** locally:
 ```bash

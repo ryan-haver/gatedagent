@@ -5,6 +5,16 @@ All notable changes to GatedAgent will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Responsive approval inbox with expandable phone reviews, a separate activity view, enclave health, searchable audit events, guided passkey management and browser appearance settings.
+- Session-only `GET /api/audit` for the 100 most recent local events. Authenticated portal metadata now describes the deployed store and reviewer capabilities.
+
+### Fixed
+- Pending Stage 2 escalations render without the missing game-specific helper. Unknown delivery status suppresses duplicate decision controls.
+- The browser queue includes all active local plans alongside recent history. Refresh preserves the selected request, keyboard focus and expanded details.
+
 ## [1.0.0] - 2026-12-25
 
 ### Added

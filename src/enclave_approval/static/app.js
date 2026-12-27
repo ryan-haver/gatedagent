@@ -33,11 +33,11 @@ function el(tag, attrs, text) {
 function setBanner(msg, kind) {
   const b = document.getElementById("status-banner");
   if (!msg) {
-    b.className = "status-bar hidden";
+    b.className = "message";
     b.textContent = "";
     return;
   }
-  b.className = "status-bar " + (kind || "");
+  b.className = "message " + (kind || "");
   b.textContent = msg;
 }
 
@@ -45,6 +45,7 @@ async function api(method, path, body) {
   const opts = {
     method,
     credentials: "same-origin",
+    signal: method === "GET" ? AbortSignal.timeout(20000) : undefined,
     headers: { Accept: "application/json" },
   };
   if (body !== undefined) {
@@ -107,18 +108,6 @@ function fmtTime(ts) {
   return new Date(Number(ts) * 1000).toLocaleString();
 }
 
-const STATE = { me: null, tab: "queue" };
-
-function selectTab(tab) {
-  STATE.tab = tab;
-  for (const name of ["queue", "passkeys", "tracker"]) {
-    const sec = document.getElementById("sec-" + name);
-    const btn = document.getElementById("tab-" + name);
-    if (sec) sec.classList.toggle("hidden", name !== tab);
-    if (btn) btn.classList.toggle("active", name === tab);
-  }
-}
-
 async function doPasskeyLogin() {
   try {
     setBanner("Tap your passkey to sign in locally (works offline without OIDC)...", "");
@@ -127,7 +116,6 @@ async function doPasskeyLogin() {
     const cred = await navigator.credentials.get({ publicKey: decodePublicKeyOptions(begin.options) });
     await api("POST", "/api/auth/passkey/finish", serializeAssertion(cred));
     setBanner("Signed in with local WebAuthn passkey.", "ok");
-    await refreshAll();
   } catch (err) {
     setBanner("Passkey sign-in failed: " + err.message, "err");
   }
@@ -136,8 +124,8 @@ async function doPasskeyLogin() {
 async function doLogout() {
   try {
     await api("POST", "/api/auth/logout", {});
+    resetSession();
     setBanner("Signed out.", "ok");
-    await refreshAll();
   } catch (err) {
     setBanner("Sign-out failed: " + err.message, "err");
   }
@@ -153,7 +141,7 @@ async function doEnrollPasskey() {
       (c) => c.principal_id === STATE.me.principal_id && c.status === "ACTIVE"
     );
     if (myActive.length > 0) {
-      setBanner("Step 1/2: Verify an existing ACTIVE passkey to authorize enrolling a new passkey...", "");
+      setBanner("Step 1/2: Verify an existing active passkey to authorize enrolling a new passkey...", "");
       const sb = await api("POST", "/api/passkeys/stepup/begin", {});
       const scred = await navigator.credentials.get({ publicKey: decodePublicKeyOptions(sb.options) });
       const sf = await api("POST", "/api/passkeys/stepup/finish", serializeAssertion(scred));
@@ -166,25 +154,25 @@ async function doEnrollPasskey() {
     document.getElementById("pk-label").value = "";
     if (bootEl) bootEl.value = "";
     if (rf.credential && rf.credential.status === "PENDING_ACTIVATION") {
-      setBanner("Passkey enrolled as PENDING_ACTIVATION. An administrator must activate it before it can approve actions.", "ok");
+      setBanner("Passkey registered. An administrator must activate it before it can approve actions.", "ok");
     } else {
-      setBanner("Passkey enrolled and ACTIVE.", "ok");
+      setBanner("Passkey registered and active.", "ok");
     }
-    await refreshAll();
   } catch (err) {
     setBanner("Passkey enrollment failed: " + err.message, "err");
+  } finally {
+    $("pk-bootstrap").value = "";
   }
 }
 
 async function doActivatePasskey(credId) {
   try {
-    setBanner("Tap your ACTIVE admin passkey to activate credential...", "");
+    setBanner("Verify your administrator passkey to activate this device…", "");
     const sb = await api("POST", "/api/passkeys/stepup/begin", {});
     const scred = await navigator.credentials.get({ publicKey: decodePublicKeyOptions(sb.options) });
     const sf = await api("POST", "/api/passkeys/stepup/finish", serializeAssertion(scred));
     await api("POST", "/api/passkeys/activate", { credential_id: credId, stepup_token: sf.stepup_token });
     setBanner("Passkey activated.", "ok");
-    await refreshAll();
   } catch (err) {
     setBanner("Activation failed: " + err.message, "err");
   }
@@ -192,13 +180,12 @@ async function doActivatePasskey(credId) {
 
 async function doRevokePasskey(credId) {
   try {
-    setBanner("Tap your ACTIVE passkey to confirm revocation...", "");
+    setBanner("Verify your passkey to revoke this device…", "");
     const sb = await api("POST", "/api/passkeys/stepup/begin", {});
     const scred = await navigator.credentials.get({ publicKey: decodePublicKeyOptions(sb.options) });
     const sf = await api("POST", "/api/passkeys/stepup/finish", serializeAssertion(scred));
     await api("POST", "/api/passkeys/revoke", { credential_id: credId, stepup_token: sf.stepup_token });
     setBanner("Passkey revoked and sessions invalidated.", "ok");
-    await refreshAll();
   } catch (err) {
     setBanner("Revocation failed: " + err.message, "err");
   }
@@ -215,8 +202,7 @@ async function doApprovePlan(plan) {
     });
     const cred = await navigator.credentials.get({ publicKey: decodePublicKeyOptions(beg.options) });
     const fin = await api("POST", "/api/approve/finish", serializeAssertion(cred));
-    setBanner("Approved! Plan " + plan.plan_id + " is now " + fin.plan.state + ".", "ok");
-    await refreshAll();
+    setBanner("Plan " + plan.plan_id + " · " + human(fin.plan.state) + ".", "ok");
   } catch (err) {
     setBanner("Approval failed: " + err.message, "err");
   }
@@ -225,8 +211,7 @@ async function doApprovePlan(plan) {
 async function doDenyOrCancel(planId, decision) {
   try {
     await api("POST", "/api/plans/" + decision, { plan_id: planId, reason: "operator_" + decision });
-    setBanner("Plan " + planId + " marked " + decision.toUpperCase() + ".", "ok");
-    await refreshAll();
+    setBanner("Plan " + planId + " " + (decision === "deny" ? "denied" : "withdrawn") + ".", "ok");
   } catch (err) {
     setBanner("Action failed: " + err.message, "err");
   }
@@ -247,8 +232,7 @@ async function doStage2Approve(esc) {
       assertion: serializeAssertion(cred),
     });
     const dStat = fin.delivery_status || fin.hub_state || "SUBMITTED";
-    setBanner("Stage 2 APPROVED for " + esc.enclave_id + " (" + esc.plan_id + ") — status: " + dStat + " (awaiting origin enclave confirmation).", "ok");
-    await refreshAll();
+    setBanner("Stage 2 approval for " + esc.enclave_id + " · " + esc.plan_id + " · " + human(dStat) + ". Awaiting confirmation from the originating enclave.", "ok");
   } catch (err) {
     setBanner("Stage 2 approval failed: " + err.message, "err");
   }
@@ -258,235 +242,642 @@ async function doStage2Deny(esc) {
   try {
     const fin = await api("POST", "/api/tracker/stage2/deny", { plan_id: esc.plan_id, enclave_id: esc.enclave_id });
     const dStat = fin.delivery_status || fin.hub_state || "SUBMITTED";
-    setBanner("Stage 2 DENIED for " + esc.enclave_id + " (" + esc.plan_id + ") — status: " + dStat + ".", "ok");
-    await refreshAll();
+    setBanner("Stage 2 denial for " + esc.enclave_id + " · " + esc.plan_id + " · " + human(dStat) + ". Awaiting confirmation from the originating enclave.", "ok");
   } catch (err) {
     setBanner("Stage 2 deny failed: " + err.message, "err");
   }
 }
 
-function routeSummary(route) {
-  return route.instance_name + " (" + route.game + ") · " + route.public_hostname + ":" +
-    route.public_port + " / " + route.protocol.toUpperCase() + " → " +
-    route.backend_ip + ":" + route.backend_port;
+const $ = id => document.getElementById(id);
+const narrow = matchMedia("(max-width: 800px)");
+const STATE = {
+  me: null, page: "queue", group: "review", selected: null,
+  plans: [], tracker: null, audit: [], busy: false, revision: 0, ready: false, refreshing: false,
+};
+const titles = {
+  queue: "Approvals", activity: "Activity", enclaves: "Enclaves",
+  audit: "Audit log", passkeys: "Passkeys", settings: "Settings",
+};
+const icons = {
+  globe: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2c-6 6-6 14 0 20 6-6 6-14 0-20",
+  server: "M3 3h18v7H3zM3 14h18v7H3zM7 6.5h1M7 17.5h1",
+  file: "M5 2h9l5 5v15H5zM14 2v6h5M9 12h6M9 16h5",
+  check: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M8 12l3 3 5-6",
+  key: "M21 8a6 6 0 1 1-12 0 6 6 0 1 1 12 0M10 12l-8 8v2h5v-3h3v-2l3-3M16 7h.2",
+};
+
+function icon(name) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  const path = document.createElementNS(ns, "path");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("class", "icon");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  path.setAttribute("fill", "none");
+  path.setAttribute("stroke", "currentColor");
+  path.setAttribute("stroke-width", "1.8");
+  path.setAttribute("stroke-linejoin", "round");
+  path.setAttribute("stroke-linecap", "round");
+  path.setAttribute("d", icons[name]);
+  svg.append(path);
+  return svg;
 }
 
-function buildPlanDetailCell(p) {
-  const td = el("td");
-  const primary = [p.public_hostname, p.slot_id].filter(Boolean).join(" / ");
-  if (primary) td.appendChild(el("div", { className: "plan-target" }, primary));
-  const detailLines = [
-    "params: " + (p.params_json || "{}"),
-    p.registry_digest ? "registry: " + p.registry_digest : "",
-    p.exposure_expires_at ? "lease_exp: " + fmtTime(p.exposure_expires_at) : "",
-    p.policy_digest ? "policy_digest: " + p.policy_digest : "",
-    "plan_digest: " + (p.params_sha256 || ""),
-  ].filter(Boolean);
-  td.appendChild(el("pre", { className: "plan-params" }, detailLines.join("\n")));
-  return td;
+function node(tag, cls, text) {
+  return el(tag, {className: cls}, text);
 }
 
-function renderPlans(plans) {
-  const tbody = document.getElementById("plans-body");
-  tbody.replaceChildren();
-  if (!plans.length) {
-    const tr = el("tr");
-    tr.appendChild(el("td", { colspan: 7, className: "muted" }, "No approval plans in this enclave."));
-    tbody.appendChild(tr);
-    return;
+function facts(entries) {
+  const dl = node("dl", "facts");
+  for (const [label, value, full] of entries) {
+    if (value == null || value === "") continue;
+    const field = node("div", full ? "full" : "");
+    field.append(el("dt", null, label), el("dd", null, value));
+    dl.append(field);
   }
-  for (const p of plans) {
-    const tr = el("tr", {tabindex: "-1", id: "review-" + p.enclave_id + "/" + p.plan_id + "/primary"});
-    tr.appendChild(el("td", null, p.plan_id));
-    tr.appendChild(el("td", null, p.action));
-    tr.appendChild(buildPlanDetailCell(p));
-    const stTd = el("td");
-    stTd.appendChild(el("span", { className: "pill " + p.state }, p.state));
-    tr.appendChild(stTd);
-    tr.appendChild(el("td", null, p.stage1_principal || "—"));
-    tr.appendChild(el("td", null, p.stage2_principal || (p.stages_required === 2 ? "pending" : "n/a")));
-    const actTd = el("td");
-    const pending = ["PENDING_PRIMARY", "PENDING_SECONDARY"].includes(p.state);
-    if (p.state === "PENDING_SECONDARY" && !STATE.me.is_estate_tracker) {
-      actTd.appendChild(el("span", null, "Waiting for secondary approval in primary tracker "));
-      actTd.appendChild(el("button", {className: "btn danger sm",
-        onClick: () => doDenyOrCancel(p.plan_id, "cancel")}, "Withdraw"));
-    } else if (pending) {
-      const grp = el("div", { className: "row" });
-      grp.appendChild(el("button", { className: "btn ok sm", onClick: () => doApprovePlan(p) }, "Approve (Passkey)"));
-      grp.appendChild(el("button", { className: "btn danger sm", onClick: () => doDenyOrCancel(p.plan_id, "deny") }, "Deny"));
-      actTd.appendChild(grp);
-    } else {
-      actTd.appendChild(el("span", { className: "muted" }, fmtTime(p.updated_at)));
+  return dl;
+}
+
+function human(value) {
+  const s = String(value || "").replaceAll("_", " ").toLowerCase();
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+function hasPasskey() {
+  return STATE.me.credentials.some(c => c.principal_id === STATE.me.principal_id && c.status === "ACTIVE");
+}
+
+function focusKey(element) {
+  return element?.dataset.focus || element?.id;
+}
+
+// Preserve open evidence and the exact focused control across polling updates.
+// Never substitute a different request when the current decision disappears.
+function redraw(container, draw) {
+  const current = document.activeElement;
+  const key = container.contains(current) && focusKey(current);
+  const list = container === $("workspace") ? $("requests") : null;
+  const scroll = list?.scrollTop;
+  const open = new Set([...container.querySelectorAll("details[open]")].map(d => d.dataset.item));
+  draw();
+  for (const d of container.querySelectorAll("details")) d.open = open.has(d.dataset.item);
+  if (list) list.scrollTop = scroll;
+  if (key && !current.isConnected) {
+    const replacement = [...container.querySelectorAll("[data-focus]")].find(b => focusKey(b) === key);
+    (replacement || $("page-title")).focus({preventScroll: true});
+  }
+}
+
+function disclosure(key, title, content) {
+  const box = el("details", {"data-item": key});
+  box.append(el("summary", {"data-focus": "details/" + key}, title), content);
+  return box;
+}
+
+function confirmAction(label, message) {
+  const dialog = $("confirm");
+  $("confirm-title").textContent = label + "?";
+  $("confirm-body").textContent = message;
+  $("confirm-action").textContent = label;
+  dialog.returnValue = "";
+  return new Promise(resolve => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "yes"), {once: true});
+    dialog.showModal();
+  });
+}
+
+// Only one ceremony or confirmation at a time. Discard earlier polling results.
+async function run(operation) {
+  if (STATE.busy) return;
+  STATE.busy = true;
+  STATE.revision++;
+  $("main").setAttribute("aria-busy", "true");
+  try {
+    await operation();
+  } catch (error) {
+    setBanner(error.message, "err");
+  } finally {
+    // Keep the old controls locked until the post-decision read finishes.
+    try {
+      await refreshAll(true);
+    } finally {
+      STATE.busy = false;
+      $("main").removeAttribute("aria-busy");
     }
-    tr.appendChild(actTd);
-    tbody.appendChild(tr);
   }
 }
 
-function renderPasskeys(me) {
-  const tbody = document.getElementById("pk-body");
-  tbody.replaceChildren();
-  const creds = me.credentials || [];
-  if (!creds.length) {
-    const tr = el("tr");
-    tr.appendChild(el("td", { colspan: 6, className: "muted" }, "No passkeys enrolled yet. Use Enroll New Passkey above."));
-    tbody.appendChild(tr);
-    return;
+function action(label, key, operation, cls = "") {
+  const button = el("button", {
+    className: cls, "data-focus": key, onClick: () => run(operation),
+  }, label);
+  if (cls.includes("primary")) button.prepend(icon("key"));
+  return button;
+}
+
+function planKey(p) {
+  return [p.remote ? "estate" : "local", p.enclave_id, p.plan_id, p.plan_generation, p.params_sha256, p.state].join("/");
+}
+
+function pending(p) {
+  return p.state === "PENDING_PRIMARY" || p.state === "PENDING_SECONDARY";
+}
+
+function delegated(p) {
+  return !p.remote && p.state === "PENDING_SECONDARY" && !STATE.me.is_estate_tracker;
+}
+
+function deadline(p) {
+  if (p.remote) return p.expires_at;
+  return p.state === "PENDING_PRIMARY" ? p.stage1_expires_at : p.stage2_expires_at;
+}
+
+function stageLabel(p) {
+  if (!pending(p)) return human(p.state);
+  if (p.delivery_status === "QUEUED_LOCAL") return "Queued locally";
+  if (p.delivery_status === "SUBMITTED") return "Sent to hub";
+  if (p.delivery_status) return human(p.delivery_status);
+  if (delegated(p)) return "Waiting for Stage 2";
+  return p.state === "PENDING_SECONDARY" ? "Stage 2 of 2" : "Stage 1 of " + p.stages_required;
+}
+
+function actionName(p) {
+  const names = {
+    public_exposure_open: "Open public access", public_exposure_renew: "Renew public access",
+    public_exposure_disable: "Close public access", vm_power: "VM power",
+  };
+  if (p.action === "vm_power") {
+    const op = parameters(p)?.operation;
+    if (["start", "stop", "restart", "reboot", "shutdown"].includes(op)) return human(op) + " VM";
   }
-  for (const c of creds) {
-    const tr = el("tr");
-    tr.appendChild(el("td", null, c.principal_id + " (" + c.role + ")"));
-    tr.appendChild(el("td", null, c.label));
-    tr.appendChild(el("td", null, c.credential_id.slice(0, 16) + "..."));
-    const stTd = el("td");
-    stTd.appendChild(el("span", { className: "pill " + c.status }, c.status));
-    tr.appendChild(stTd);
-    tr.appendChild(el("td", null, String(c.sign_count)));
-    const actTd = el("td");
-    const grp = el("div", { className: "row" });
-    if (c.status === "PENDING_ACTIVATION" && me.can_activate_passkeys) {
-      grp.appendChild(el("button", { className: "btn ok sm", onClick: () => doActivatePasskey(c.credential_id) }, "Activate"));
-    }
-    if (c.status !== "REVOKED") {
-      grp.appendChild(el("button", { className: "btn danger sm", onClick: () => doRevokePasskey(c.credential_id) }, "Revoke"));
-    }
-    actTd.appendChild(grp);
-    tr.appendChild(actTd);
-    tbody.appendChild(tr);
+  return Object.hasOwn(names, p.action) ? names[p.action] : p.action;
+}
+
+function parameters(p) {
+  try {
+    const data = JSON.parse(p.params_json);
+    return data && typeof data === "object" && !Array.isArray(data) ? data : null;
+  } catch {
+    return null;
   }
 }
 
-function renderTracker(trData) {
-  const strip = document.getElementById("hb-strip");
-  strip.replaceChildren();
-  for (const h of trData.heartbeats || []) {
-    const card = el("div", { className: "hb-card" });
-    card.appendChild(el("div", { className: "hb-title" }, h.enclave_id.toUpperCase()));
-    const ok = h.status === "HEALTHY";
-    card.appendChild(el("span", { className: "badge " + (ok ? "ok" : "warn") }, h.status));
-    card.appendChild(el("div", { className: "meta" }, "Last seq: " + h.last_seq + " · Age: " + h.age_s + "s · Gap: " + (h.gap_detected ? "YES" : "0")));
-    strip.appendChild(card);
+function target(p) {
+  const args = parameters(p);
+  if (p.public_hostname || p.slot_id) return [p.public_hostname, p.slot_id].filter(Boolean).join(" / ");
+  if (p.action === "vm_power" && (Number.isSafeInteger(args?.vmid) || typeof args?.vmid === "string")) {
+    return "VM " + args.vmid;
   }
+  if (typeof args?.from === "string" && typeof args?.to === "string") return args.from + " → " + args.to;
+  return p.plan_id;
+}
 
-  const eBody = document.getElementById("esc-body");
-  eBody.replaceChildren();
-  const escs = trData.escalations || [];
-  if (!escs.length) {
-    const tr = el("tr");
-    tr.appendChild(el("td", { colspan: 6, className: "muted" }, "No cross-enclave escalations."));
-    eBody.appendChild(tr);
+function timeLeft(p) {
+  const seconds = Number(deadline(p)) - Math.floor(Date.now() / 1000);
+  if (!Number.isFinite(seconds)) return "No deadline";
+  if (seconds <= 0) return "Window ended";
+  if (seconds < 60) return "<1 min";
+  return Math.ceil(seconds / 60) + " min";
+}
+
+function decisionControls(p) {
+  const box = node("div", "decision");
+  const controls = node("div", "row actions");
+  const me = STATE.me;
+  const key = planKey(p);
+  if (p.delivery_status) {
+    const status = {
+      STATUS_UNAVAILABLE: "Delivery status unavailable. Refresh before making a decision.",
+      QUEUED_LOCAL: "Saved locally. Waiting for a relay hub to accept the decision.",
+      SUBMITTED: "Sent to the relay. Awaiting confirmation from " + p.enclave_id + ".",
+      APPLIED_BY_ENCLAVE: "Applied by the originating enclave. Waiting for updated plan details.",
+      EXPIRED_OR_CANCELLED: "This decision expired or was cancelled.",
+    };
+    const decision = p.local_decision === "APPROVED_READY" ? "Approved" : human(p.local_decision);
+    box.append(node("p", "outcome muted", (decision ? decision + ". " : "") +
+      (status[p.delivery_status] || human(p.delivery_status))));
+    return box;
+  }
+  if (p.remote && (!me.can_review_estate || !me.hub_configured || !p.verified_against_chain)) {
+    box.append(node("p", "outcome muted", !me.can_review_estate ? "An estate administrator must decide this request."
+      : !me.hub_configured ? "No relay hub configured." : "Waiting for verification against the event chain."));
+    return box;
+  }
+  const withdraw = delegated(p);
+  const label = withdraw ? "Withdraw request" : "Deny request";
+  controls.append(action(label, "deny/" + key, async () => {
+    if (!await confirmAction(label, [p.enclave_id, p.action, target(p), p.plan_id].join(" · "))) return;
+    if (p.remote) await doStage2Deny(p);
+    else await doDenyOrCancel(p.plan_id, withdraw ? "cancel" : "deny");
+  }, "danger"));
+  let reason = "";
+  const secondary = p.state === "PENDING_SECONDARY";
+  if (withdraw) reason = "The primary enclave handles the second approval.";
+  else if (secondary && p.stage1_principal === me.principal_id) reason = "A different approver must complete Stage 2.";
+  else if (!p.remote && !(secondary ? me.can_review_secondary : me.can_review_primary)) reason = "Waiting for the designated approver.";
+  else if (!p.remote && p.policy_digest !== me.policy_digest) reason = "The policy has changed. Request a new plan.";
+  else if (!hasPasskey()) reason = "An active passkey is required to approve.";
+  else if (!p.params_sha256 || !parameters(p)) reason = "Request details unavailable. Approval disabled.";
+  else if (!(deadline(p) > Date.now() / 1000)) reason = "The approval window has closed or is unavailable.";
+  if (reason) box.append(node("p", "outcome muted", reason));
+  else controls.append(action("Approve with passkey", "approve/" + key, async () => {
+    if (!(deadline(p) > Date.now() / 1000)) throw new Error("The approval window has ended. Refresh to check the request.");
+    if (p.remote) await doStage2Approve(p);
+    else await doApprovePlan(p);
+  }, "primary with-icon"));
+  box.append(controls);
+  return box;
+}
+
+function reviewPlan(p) {
+  const view = $("review");
+  view.hidden = !p;
+  view.replaceChildren();
+  if (!p) return;
+  const head = node("div", "row");
+  head.append(node("span", "stage", stageLabel(p)), node("code", "end hint", p.plan_id));
+  view.append(head, el("h2", null, actionName(p)), el("p", null, target(p)));
+  const fields = [["Enclave", p.enclave_id], pending(p)
+    ? ["Decide by", fmtTime(deadline(p))] : ["Updated", fmtTime(p.updated_at)]];
+  if (p.exposure_expires_at) fields.push(["Public access ends", fmtTime(p.exposure_expires_at)]);
+  if (p.ready_expires_at && p.state === "APPROVED_READY") fields.push(["Claim by", fmtTime(p.ready_expires_at)]);
+  if (p.terminal_reason) fields.push(["Reason", p.terminal_reason]);
+  if (p.remote) fields.push(["Execution", "Controlled by the originating enclave"]);
+  if (p.execution_mode) fields.push(["Execution", p.execution_mode === "on_final_approval"
+    ? "Automatic after final approval" : "Worker must claim after approval"]);
+  const args = parameters(p);
+  // Use the original JSON when parsing would round a number or alter a value.
+  const exact = args && JSON.stringify(args) === p.params_json;
+  if (exact) {
+    for (const [name, value] of Object.entries(args)) {
+      const labels = {port: "Port", protocol: "Protocol", vmid: "VM ID", operation: "Operation"};
+      fields.push([Object.hasOwn(labels, name) ? labels[name] : "Parameter · " + name, JSON.stringify(value)]);
+    }
+  }
+  view.append(facts(fields));
+  if (!exact) view.append(el("pre", null, p.params_json || "Parameters unavailable"));
+  const flow = node("div", "row flow");
+  for (const [stage, principal] of [[1, p.stage1_principal], [2, p.stage2_principal]]) {
+    if (!principal) continue;
+    const step = node("span", "step ok");
+    step.append(icon("check"), "Stage " + stage + " · " + principal);
+    flow.append(step);
+  }
+  flow.append(node("span", "step", pending(p) && !p.delivery_status && !delegated(p)
+    ? (p.state === "PENDING_PRIMARY" ? "Owner approval required" : "Second approval required")
+    : stageLabel(p)));
+  view.append(flow);
+  const evidence = node("div", "evidence");
+  evidence.append(el("pre", null, p.params_json || "Parameters unavailable"), facts([
+    ["Action", p.action], ["Generation", p.plan_generation],
+    ["Plan digest", p.params_sha256, true], ["Policy digest", p.policy_digest, true],
+    ["Registry digest", p.registry_digest, true], ["Stage 1 evidence", p.stage1_evidence_hash, true],
+    ["Stage 2 evidence", p.stage2_evidence_hash, true], ["Delivery", human(p.delivery_status)],
+    ["Decision", human(p.local_decision)],
+  ]));
+  view.append(disclosure(planKey(p), "Exact request and verification details", evidence));
+  if (pending(p)) view.append(decisionControls(p));
+}
+
+function choose(p) {
+  const key = p ? planKey(p) : "";
+  STATE.selected = key;
+  for (const b of $("requests").querySelectorAll("button")) {
+    const active = b.dataset.focus === key;
+    b.setAttribute("aria-expanded", String(active));
+    if (active && narrow.matches) b.after($("review"));
+  }
+  if (!narrow.matches || !key) $("workspace").append($("review"));
+  reviewPlan(p);
+}
+
+function updateDeadlines() {
+  const requests = new Map([...$("requests").querySelectorAll("button")].map(b => [b.dataset.focus, b]));
+  const rows = STATE.plans.concat((STATE.tracker?.escalations || []).map(e => ({...e, remote: true})));
+  for (const p of rows) {
+    const key = planKey(p);
+    const b = requests.get(key);
+    if (!b) continue;
+    const when = b.querySelector(".when");
+    const urgent = deadline(p) - Date.now() / 1000 <= 300;
+    when.className = "when " + (urgent ? "urgent" : "hint");
+    when.textContent = timeLeft(p);
+    if (STATE.selected === key && deadline(p) <= Date.now() / 1000 && $("review").querySelector(".primary")) {
+      renderInbox();
+      return;
+    }
+  }
+}
+
+function renderInbox() {
+  const all = STATE.plans.concat((STATE.tracker?.escalations || []).map(e => ({...e, remote: true})));
+  const review = [], waiting = [], activity = [];
+  for (const p of all) {
+    if (!pending(p)) activity.push(p);
+    else if (delegated(p) || p.delivery_status) waiting.push(p);
+    else review.push(p);
+  }
+  $("count").textContent = $("review-total").textContent = review.length;
+  $("waiting-total").textContent = waiting.length;
+  if (!["queue", "activity"].includes(STATE.page)) return;
+  const history = STATE.page === "activity";
+  let rows = STATE.group === "waiting" ? waiting : review;
+  if (history) {
+    const filter = $("activity-state");
+    const states = [...new Set(activity.map(p => p.state))].sort();
+    if (filter.value && !states.includes(filter.value)) states.push(filter.value);
+    if (filter.dataset.states !== JSON.stringify(states)) {
+      const old = filter.value;
+      filter.replaceChildren(new Option("All statuses", ""), ...states.map(s => new Option(human(s), s)));
+      filter.value = old;
+      filter.dataset.states = JSON.stringify(states);
+    }
+    const q = $("activity-query").value.toLowerCase().trim();
+    rows = activity.filter(p => (!filter.value || p.state === filter.value) &&
+      [p.action, actionName(p), target(p), p.plan_id, p.enclave_id].join(" ").toLowerCase().includes(q));
+    rows.sort((a,b) => b.updated_at - a.updated_at);
   } else {
-    for (const e of escs) {
-      const tr = el("tr", {tabindex: "-1", id: "review-" + e.enclave_id + "/" + e.plan_id + "/secondary"});
-      tr.appendChild(el("td", null, e.enclave_id));
-      tr.appendChild(el("td", null, e.plan_id));
-      const dTd = buildPlanDetailCell(e);
-      dTd.prepend(el("div", { className: "hb-title" }, e.action));
-      tr.appendChild(dTd);
-      tr.appendChild(el("td", null, e.stage1_principal));
-      const stTd = el("td");
-      stTd.appendChild(el("span", { className: "pill " + e.state }, e.state));
-      if (e.delivery_status) {
-        stTd.appendChild(el("div", { className: "meta" }, e.delivery_status + (e.local_decision ? " (" + e.local_decision + ")" : "")));
-      }
-      tr.appendChild(stTd);
-      const actTd = el("td");
-      const unavailable = e.state === "PENDING_SECONDARY" && !e.delivery_status && gameReviewMessage(e, true);
-      if (unavailable) {
-        actTd.appendChild(el("span", {className: "muted"}, unavailable));
-      } else if (e.state === "PENDING_SECONDARY" && !e.delivery_status) {
-        const grp = el("div", { className: "row" });
-        grp.appendChild(el("button", { className: "btn ok sm", onClick: () => doStage2Approve(e) }, "Approve Stage 2 (Passkey)"));
-        grp.appendChild(el("button", { className: "btn danger sm", onClick: () => doStage2Deny(e) }, "Deny"));
-        actTd.appendChild(grp);
-      } else if (e.delivery_status && e.state === "PENDING_SECONDARY") {
-        actTd.appendChild(el("span", { className: "muted" }, e.delivery_status));
-      } else {
-        actTd.appendChild(el("span", { className: "muted" }, fmtTime(e.updated_at)));
-      }
-      tr.appendChild(actTd);
-      eBody.appendChild(tr);
-    }
+    rows.sort((a,b) => deadline(a) - deadline(b));
   }
+  redraw($("workspace"), () => {
+    const list = $("requests");
+    $("workspace").append($("review"));
+    list.replaceChildren();
+    if (!rows.length) list.append(node("p", "empty", history ? "No matching activity."
+      : STATE.group === "waiting" ? "No decisions in transit." : "No requests to review."));
+    for (const p of rows) {
+      const key = planKey(p);
+      const button = el("button", {
+        className: "request", "data-focus": key, "aria-controls": "review",
+        onClick: () => {
+          if (STATE.busy) return;
+          choose(narrow.matches && STATE.selected === key ? null : p);
+        },
+      });
+      const subject = node("span", "subject");
+      subject.append(icon(p.public_hostname ? "globe" : p.action === "vm_power" ? "server" : "file"), actionName(p));
+      const urgent = !history && deadline(p) - Date.now() / 1000 <= 300;
+      button.append(subject, node("span", "when " + (urgent ? "urgent" : "hint"), history ? human(p.state) : timeLeft(p)),
+        node("span", "target", target(p)), node("span", "origin meta", p.enclave_id + " · " +
+          (history ? fmtTime(p.updated_at) : stageLabel(p))));
+      list.append(button);
+    }
+    const current = rows.find(p => planKey(p) === STATE.selected);
+    choose(STATE.selected === null ? rows[0] : current);
+    if (!rows.length) STATE.selected = null;
+    if (rows.length && $("review").hidden && !narrow.matches) {
+      $("review").hidden = false;
+      $("review").append(node("p", "empty", "Select a request to review its details."));
+    }
+  });
+}
 
-  const evBody = document.getElementById("tracker-body");
-  evBody.replaceChildren();
-  for (const ev of (trData.events || []).slice(0, 40)) {
-    const tr = el("tr");
-    tr.appendChild(el("td", null, ev.enclave_id));
-    tr.appendChild(el("td", null, String(ev.seq)));
-    tr.appendChild(el("td", null, ev.plan_id));
-    tr.appendChild(el("td", null, ev.event_type));
-    tr.appendChild(el("td", null, ev.principal_id));
-    tr.appendChild(el("td", null, (ev.author_kid || "—") + " / " + (ev.signer_kid || "—")));
-    const cTd = el("td");
-    cTd.appendChild(el("span", { className: "pill " + ev.chain_status }, ev.chain_status));
-    tr.appendChild(cTd);
-    tr.appendChild(el("td", null, fmtTime(ev.occurred_at)));
-    evBody.appendChild(tr);
+function renderCredentials() {
+  const me = STATE.me;
+  const active = hasPasskey();
+  const awaiting = me.credentials.some(c => c.principal_id === me.principal_id && c.status === "PENDING_ACTIVATION");
+  $("setup").hidden = active || STATE.page === "passkeys";
+  $("setup-text").textContent = awaiting ? "Your passkey is waiting for administrator activation." : "Register a passkey before approving requests.";
+  $("bootstrap").hidden = !me.bootstrap_available;
+  $("pk-bootstrap").required = me.bootstrap_available;
+  if (!me.bootstrap_available) $("pk-bootstrap").value = "";
+  $("pk-guide").textContent = active
+    ? "Name the new device. Verify your existing passkey first, then register the new one."
+    : me.bootstrap_available
+      ? "Name your device and enter the one-time administrator code. Register a backup once your first passkey is active."
+      : "Name the device, then follow your browser’s prompts. An administrator must activate the registered passkey.";
+  redraw($("keys"), () => {
+    const list = $("keys");
+    list.replaceChildren();
+    if (!me.credentials.length) list.append(node("p", "empty", "No devices registered yet."));
+    for (const c of me.credentials) {
+      const row = node("div", "row device");
+      const id = c.credential_id;
+      const label = c.label + " · " + c.principal_id;
+      row.append(disclosure(id, label, facts([
+        ["Credential ID", id, true], ["Role", human(c.role)], ["Sign count", c.sign_count],
+        ["Registered", fmtTime(c.created_at)], ["Activated by", c.activated_by],
+      ])), node("span", c.status === "ACTIVE" ? "ok" : "muted", human(c.status)));
+      if (c.status === "PENDING_ACTIVATION" && me.can_activate_passkeys) {
+        row.append(action("Activate", "activate/" + id, () => doActivatePasskey(id)));
+      }
+      if (c.status !== "REVOKED" && active) {
+        row.append(action("Revoke", "revoke/" + id, async () => {
+          if (await confirmAction("Revoke passkey", label + " · " + id + String.fromCharCode(10) +
+              "This invalidates sessions for this account. Check that another sign-in method is available.")) {
+            await doRevokePasskey(id);
+          }
+        }, "danger"));
+      }
+      list.append(row);
+    }
+  });
+}
+
+function renderAudit() {
+  const local = $("audit-source").value === "local";
+  const events = local ? STATE.audit : STATE.tracker?.events;
+  const q = $("audit-query").value.toLowerCase().trim();
+  const rows = (events || []).filter(ev => Object.values(ev).join(" ").toLowerCase().includes(q));
+  $("audit-total").textContent = events ? rows.length + " of " + events.length + " recent events · Up to 100 per source"
+    : "Event source unavailable. Refresh to try again.";
+  redraw($("events"), () => {
+    const list = $("events");
+    list.replaceChildren();
+    if (!rows.length) list.append(node("p", "empty", events ? "No matching events." : "Events unavailable."));
+    for (const ev of rows) {
+      const item = disclosure(ev.enclave_id + "/" + ev.event_id,
+        [human(ev.event_type), ev.enclave_id, ev.principal_id].filter(Boolean).join(" · "), facts([
+          ["Event ID", ev.event_id], ["Sequence", ev.seq], ["Plan ID", ev.plan_id], ["Stage", ev.stage],
+          ["Action", ev.action], ["Author", ev.author_kid || ev.issuer_kid], ["Signer", ev.signer_kid],
+          ["Event hash", ev.event_hash, true], ["Previous hash", ev.prev_hash, true],
+          ["Plan digest", ev.params_sha256, true], ["Policy digest", ev.policy_digest, true],
+          ["Evidence hash", ev.evidence_hash, true],
+        ]));
+      item.className = "event";
+      item.firstChild.append(node("span", "meta", [fmtTime(ev.occurred_at), ev.plan_id,
+        local ? "Local ledger" : human(ev.chain_status)].join(" · ")));
+      list.append(item);
+    }
+  });
+}
+
+function renderEnclaves() {
+  const list = $("heartbeats");
+  list.replaceChildren();
+  if (!STATE.tracker?.heartbeats.length) list.append(node("p", "empty panel",
+    STATE.tracker ? "No heartbeats received." : "Tracker unavailable."));
+  for (const h of STATE.tracker?.heartbeats || []) {
+    const panel = node("div", "panel pad");
+    const healthy = h.status === "HEALTHY";
+    panel.append(el("h2", null, h.enclave_id),
+      node("p", healthy ? "ok" : "warning", healthy ? "Healthy" : "Heartbeat overdue"),
+      facts([["Last seen", fmtTime(h.last_seen_at)], ["Sequence", h.last_seq],
+        ["Chain gap", h.gap_detected ? "Gap detected" : "None reported"], ["Chain head", h.chain_head, true]]));
+    list.append(panel);
   }
 }
 
-async function refreshAll() {
+function display() {
+  const me = STATE.me;
+  $("estate-link").hidden = !me.is_estate_tracker;
+  $("audit-source").hidden = !me.is_estate_tracker;
+  $("page-title").textContent = titles[STATE.page];
+  document.title = titles[STATE.page] + " · " + me.display_name + " · GatedAgent";
+  for (const btn of $("navigation").children) {
+    if (btn.dataset.page === STATE.page) btn.setAttribute("aria-current", "page");
+    else btn.removeAttribute("aria-current");
+  }
+  for (const page of Object.keys(titles)) $(page).hidden = STATE.page !== page;
+  for (const b of document.querySelectorAll("[data-group]")) b.setAttribute("aria-pressed", String(b.dataset.group === STATE.group));
+  $("workspace").hidden = !["queue", "activity"].includes(STATE.page);
+  renderInbox();
+  renderCredentials();
+  if (STATE.page === "enclaves") renderEnclaves();
+  if (STATE.page === "audit") renderAudit();
+  if (STATE.page === "settings") {
+    $("deployment").replaceChildren(facts([
+      ["Account", me.principal_id], ["Sign-in method", me.auth_method],
+      ["Enclave", me.enclave_id], ["Role", human(me.enclave_role)], ["Peer", me.peer_kid],
+      ["Storage", me.storage_backend], ["Relay hub", me.hub_configured ? "Configured" : "Not configured"],
+      ["SSO", me.oidc_enabled ? "Enabled" : "Disabled"], ["Policy digest", me.policy_digest, true],
+    ]));
+  }
+}
+
+function resetSession() {
+  Object.assign(STATE, {me: null, selected: null, plans: [], audit: [], tracker: null, page: "queue", group: "review", ready: false});
+  for (const id of ["navigation", "app-shell", "account", "login-card"]) $(id).hidden = true;
+  for (const id of ["review", "requests", "keys", "events", "heartbeats", "deployment", "user-badge",
+    "tracker-warning", "confirm-body", "count", "review-total", "waiting-total"]) $(id).replaceChildren();
+  $("enroll").reset();
+  $("login-principal").replaceChildren();
+  $("audit-query").value = $("activity-query").value = "";
+  $("activity-state").replaceChildren(new Option("All statuses", ""));
+  delete $("activity-state").dataset.states;
+  $("audit-source").value = "local";
+  document.title = "GatedAgent";
+}
+
+function login(me) {
+  const previous = $("login-principal").value;
+  const select = $("login-principal");
+  select.replaceChildren(...me.known_principals.map(p => new Option(p, p)));
+  if (me.known_principals.includes(previous)) select.value = previous;
+  $("btn-passkey-login").disabled = !select.value;
+  $("btn-passkey-login").classList.toggle("primary", !me.oidc_enabled);
+  $("sso").hidden = !me.oidc_enabled;
+  $("login-card").hidden = false;
+}
+
+async function refreshAll(afterOperation = false) {
+  if (STATE.busy && afterOperation !== true) return;
+  const revision = ++STATE.revision;
+  const stale = () => revision !== STATE.revision;
+  STATE.refreshing = true;
   try {
     const me = await api("GET", "/api/me");
-    STATE.me = me;
-    document.getElementById("login-card").classList.toggle("hidden", !!me.authenticated);
-    document.getElementById("app-shell").classList.toggle("hidden", !me.authenticated);
-    document.getElementById("btn-oidc").classList.toggle("hidden", !me.oidc_enabled);
-
-    const userBadge = document.getElementById("user-badge");
-    if (me.authenticated) {
-      userBadge.textContent = me.principal_id + " (" + me.auth_method + ")";
-      userBadge.className = "badge ok";
-      document.getElementById("btn-logout").classList.remove("hidden");
-      const bootEl = document.getElementById("pk-bootstrap");
-      if (bootEl) bootEl.classList.toggle("hidden", !me.bootstrap_available);
-      const plansRes = await api("GET", "/api/plans");
-      renderPlans(plansRes.plans || []);
-      renderPasskeys(me);
-      const tabTr = document.getElementById("tab-tracker");
-      if (me.is_estate_tracker) {
-        tabTr.classList.remove("hidden");
-        const trData = await api("GET", "/api/tracker");
-        renderTracker(trData);
-      } else {
-        tabTr.classList.add("hidden");
-      }
-      for (const table of document.querySelectorAll("#sec-queue table, #sec-tracker table")) {
-        const labels = [...table.querySelectorAll("thead th")].map(th => th.textContent);
-        for (const row of table.querySelectorAll("tbody tr")) {
-          [...row.cells].forEach((cell, i) => {
-            if (cell.colSpan === 1) cell.dataset.label = labels[i];
-          });
-        }
-      }
-    } else {
-      userBadge.textContent = "Not signed in";
-      userBadge.className = "badge";
-      document.getElementById("btn-logout").classList.add("hidden");
-      const sel = document.getElementById("login-principal");
-      if (!sel.options.length && Array.isArray(me.known_principals)) {
-        for (const p of me.known_principals) {
-          sel.appendChild(el("option", { value: p }, p));
-        }
-      }
+    if (stale()) return;
+    $("connection").textContent = "";
+    $("retry").hidden = true;
+    if (!STATE.me && $("status-banner").textContent === "Checking session…") setBanner("");
+    if (!me.authenticated) {
+      if (STATE.me) setBanner("Session ended. Sign in to continue.");
+      resetSession();
+      login(me);
+      return;
     }
-  } catch (err) {
-    setBanner("Portal status error: " + err.message, "err");
+    if (STATE.me && STATE.me.principal_id !== me.principal_id) {
+      resetSession();
+      setBanner("");
+    }
+    $("login-card").hidden = true;
+    $("account").hidden = false;
+    $("user-badge").textContent = me.principal_id + " · " + me.auth_method;
+    const needAudit = STATE.page === "audit";
+    const [plans, tracker, audit] = await Promise.all([
+      api("GET", "/api/plans"),
+      me.is_estate_tracker && me.tracker_configured ? api("GET", "/api/tracker").catch(() => null) : null,
+      needAudit ? api("GET", "/api/audit").catch(() => null) : null,
+    ]);
+    if (stale()) return;
+    // Avoid replacing the DOM while someone reads or selects unchanged evidence.
+    const changed = !STATE.ready || JSON.stringify(STATE.me) !== JSON.stringify(me)
+      || JSON.stringify(STATE.plans) !== JSON.stringify(plans.plans)
+      || JSON.stringify(STATE.tracker?.escalations) !== JSON.stringify(tracker?.escalations);
+    STATE.me = me;
+    STATE.plans = plans.plans;
+    STATE.tracker = tracker;
+    STATE.audit = audit?.events;
+    $("tracker-warning").textContent = me.is_estate_tracker && !tracker
+      ? (me.tracker_configured ? "Tracker unavailable. Only local requests are shown." : "No tracker database connected. Showing local requests.") : "";
+    $("navigation").hidden = $("app-shell").hidden = false;
+    $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
+    if (changed || !["queue", "activity"].includes(STATE.page)) display();
+    else if (STATE.page === "queue") updateDeadlines();
+    STATE.ready = true;
+  } catch (error) {
+    if (stale()) return;
+    resetSession();
+    setBanner("");
+    $("connection").textContent = "Could not refresh the portal. " + error.message;
+    $("retry").hidden = false;
+  } finally {
+    if (!stale()) STATE.refreshing = false;
   }
 }
 
-window.addEventListener("DOMContentLoaded", () => {
-  document.getElementById("btn-passkey-login").addEventListener("click", doPasskeyLogin);
-  document.getElementById("btn-oidc").addEventListener("click", () => { window.location.href = "/auth/oidc/login"; });
-  document.getElementById("btn-logout").addEventListener("click", doLogout);
-  document.getElementById("btn-enroll-pk").addEventListener("click", doEnrollPasskey);
-  document.getElementById("btn-refresh").addEventListener("click", refreshAll);
-  document.getElementById("tab-queue").addEventListener("click", () => selectTab("queue"));
-  document.getElementById("tab-passkeys").addEventListener("click", () => selectTab("passkeys"));
-  document.getElementById("tab-tracker").addEventListener("click", () => selectTab("tracker"));
-  refreshAll();
-  setInterval(() => { if (STATE.me && STATE.me.authenticated) refreshAll(); }, 15000);
-});
+function preference(name) {
+  const select = $(name);
+  const key = "gatedagent." + name;
+  try {
+    const value = localStorage.getItem(key);
+    if ([...select.options].some(o => o.value === value)) select.value = value;
+  } catch { /* Storage may be disabled. */ }
+  document.documentElement.dataset[name] = select.value;
+  select.addEventListener("change", () => {
+    document.documentElement.dataset[name] = select.value;
+    try { localStorage.setItem(key, select.value); } catch { /* Keep this tab's preference. */ }
+  });
+}
+
+preference("theme");
+preference("density");
+$("btn-passkey-login").onclick = () => run(doPasskeyLogin);
+$("btn-oidc").onclick = () => { if (!STATE.busy) location.assign("/auth/oidc/login"); };
+$("btn-logout").onclick = () => run(doLogout);
+$("enroll").onsubmit = e => {
+  e.preventDefault();
+  if (STATE.ready) run(doEnrollPasskey);
+};
+$("btn-refresh").onclick = $("retry").onclick = () => refreshAll();
+for (const btn of document.querySelectorAll("[data-page]")) {
+  btn.onclick = () => {
+    if (!STATE.ready || STATE.busy) return;
+    STATE.page = btn.dataset.page;
+    STATE.selected = null;
+    $("requests").scrollTop = 0;
+    if (STATE.page === "queue") STATE.group = "review";
+    display();
+    $("page-title").focus();
+    if (STATE.page === "audit") refreshAll();
+  };
+}
+for (const btn of document.querySelectorAll("[data-group]")) {
+  btn.onclick = () => {
+    if (STATE.busy) return;
+    STATE.group = btn.dataset.group;
+    $("requests").scrollTop = 0;
+    STATE.selected = null;
+    display();
+  };
+}
+$("activity-query").oninput = $("activity-state").onchange = () => {
+  STATE.selected = null;
+  renderInbox();
+};
+$("audit-query").oninput = $("audit-source").onchange = renderAudit;
+narrow.addEventListener("change", () => { if (STATE.ready) renderInbox(); });
+refreshAll();
+setInterval(() => { if (STATE.ready && !STATE.refreshing && !document.hidden) refreshAll(); }, 15000);
+document.addEventListener("visibilitychange", () => { if (STATE.ready && !document.hidden) refreshAll(); });
