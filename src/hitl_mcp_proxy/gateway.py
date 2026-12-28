@@ -5,6 +5,7 @@ import hmac
 import json
 import re
 import ssl
+import sys
 import time
 from functools import partial
 from http.server import BaseHTTPRequestHandler
@@ -14,6 +15,7 @@ from urllib.parse import urlsplit
 from enclave_approval.tls_server import BoundedTLSThreadingHTTPServer
 from hitl_core.canonical import canonical_bytes
 from hitl_ledger.ipc import call_unix_rpc
+from hitl_mcp_proxy import proposal_lab
 
 CS = {"type": "string", "pattern": "^cs_[a-f0-9]{16}$"}
 INDEX = {"type": "integer", "minimum": 1, "maximum": 20}
@@ -167,7 +169,33 @@ class Gateway:
         return out
 
 
+def validate_clients(clients, testing):
+    if not isinstance(clients, list) or not clients:
+        raise ValueError("Expected clients")
+    key = "test_token_sha256" if testing else "token_sha256"
+    now = time.time()
+    for c in clients:
+        if (not isinstance(c, dict) or not isinstance(c.get("principal"), str)
+                or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", c["principal"])
+                or not isinstance(c.get(key), str) or not re.fullmatch("[a-f0-9]{64}", c[key])):
+            raise ValueError("Invalid client identity or token digest")
+        if testing:
+            if (c.keys() != {"principal", "role", key, "expires_at"}
+                    or c["role"] != proposal_lab.ROLE or type(c["expires_at"]) is not int
+                    or not now < c["expires_at"] <= now + 3600):
+                raise ValueError("Use only test proposers expiring within one hour")
+        elif ("role" in c or "test_token_sha256" in c
+              or not isinstance(c.get("tools"), list) or not c["tools"]):
+            raise ValueError("Expected scoped clients without test roles")
+    if len({c[key] for c in clients}) != len(clients) or len({c["principal"] for c in clients}) != len(clients):
+        raise ValueError("Expected unique identities and token digests")
+
+
 def handler(gateway, clients):
+    testing = isinstance(gateway, proposal_lab.ProposalLab)
+    validate_clients(clients, testing)
+    key = "test_token_sha256" if testing else "token_sha256"
+
     class MCPHandler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -188,20 +216,29 @@ def handler(gateway, clients):
             if self.path != "/mcp" or self.headers.get("Origin") is not None:
                 return self.send_json(403, None)
             auth = self.headers.get("Authorization", "")
-            digest = hashlib.sha256(auth[7:].encode()).hexdigest()
-            client = next((c for c in clients if hmac.compare_digest(c["token_sha256"], digest)), None)
-            if not auth.startswith("Bearer ") or len(auth) < 39 or not client:
+            token = auth[7:]
+            if (not auth.startswith("Bearer ") or len(token) < 32
+                    or token.startswith("gtest_") != testing
+                    or (testing and not re.fullmatch("gtest_[0-9a-f]{64}", token))):
+                return self.send_json(401, None)
+            digest = hashlib.sha256(token.encode()).hexdigest()
+            client = next((c for c in clients if hmac.compare_digest(c[key], digest)), None)
+            if not client or (testing and time.time() >= client["expires_at"]):
                 return self.send_json(401, None)
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 if not 0 < length <= 65536 or self.headers.get_content_type() != "application/json":
                     return self.send_json(400, None)
-                msg = json.loads(self.rfile.read(length))
+                msg = json.loads(self.rfile.read(length), object_pairs_hook=proposal_lab.unique_fields if testing else None)
                 if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
                     return self.send_json(400, None)
                 method = msg["method"]
                 if "id" not in msg:
                     return self.send_json(202 if method.startswith("notifications/") else 400, None)
+                if testing:
+                    if time.time() >= client["expires_at"]:
+                        return self.send_json(401, None)
+                    return self.send_json(200, proposal_lab.respond(gateway, client["principal"], msg))
                 params = msg.get("params", {})
                 envelope = {"jsonrpc": "2.0", "id": msg["id"]}
                 if method == "initialize":
@@ -218,41 +255,54 @@ def handler(gateway, clients):
                 else:
                     return self.send_json(200, dict(envelope, error={"code": -32601, "message": "Unknown method"}))
                 self.send_json(200, dict(envelope, result=result))
-            except (KeyError, ValueError, TypeError, AttributeError):
+            except (KeyError, ValueError, TypeError, AttributeError, RecursionError):
                 self.send_json(400, None)
             except OSError:
                 self.send_json(503, None)
     return MCPHandler
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, required=True)
-    parser.add_argument("--check", action="store_true", help="Validate configuration and TLS without starting")
-    args = parser.parse_args()
-    cfg = json.loads(args.config.read_text(encoding="utf8"))
+def configured_gateway(cfg, testing):
+    if ("port" in cfg and (type(cfg["port"]) is not int or not 1 <= cfg["port"] <= 65535)
+            or any(not isinstance(cfg.get(k), str) or not cfg[k].strip() for k in ("tls_cert", "tls_key"))):
+        raise ValueError("Invalid port or missing TLS configuration")
+    if testing and (cfg.keys() - {"clients", "tls_cert", "tls_key", "port"} or not cfg.get("clients")):
+        raise ValueError("Test gateway accepts only test clients, TLS paths and an optional port")
     clients = cfg["clients"]
-    if (not clients or any(not re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", c["principal"])
-                           or not re.fullmatch("[a-f0-9]{64}", c["token_sha256"])
-                           or not isinstance(c["tools"], list) or not c["tools"] for c in clients)
-            or len({c["token_sha256"] for c in clients}) != len(clients)
-            or len({c["principal"] for c in clients}) != len(clients)):
-        parser.error("Configure unique client identities, token digests and tool scopes")
+    validate_clients(clients, testing)
+    if testing:
+        return proposal_lab.ProposalLab(sys.stderr)
     for c in clients:
         for scope in c["tools"]:
             if (not isinstance(scope, str) or scope.count("/") != 1 or not scope.split("/")[1]
                     or scope.split("/")[0] not in cfg["workers"]):
-                parser.error("Each scope must name a configured domain and tool")
-    gateway = Gateway(partial(call_unix_rpc, cfg["ledger_socket"]),
-                      {d: partial(call_unix_rpc, path, timeout=60) for d, path in cfg["workers"].items()},
-                      cfg["portal"])
+                raise ValueError("Each scope must name a configured domain and tool")
+    return Gateway(partial(call_unix_rpc, cfg["ledger_socket"]),
+                   {d: partial(call_unix_rpc, path, timeout=60) for d, path in cfg["workers"].items()},
+                   cfg["portal"])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--config", type=Path)
+    mode.add_argument("--test-config", type=Path, help="Isolated test proposers on loopback only")
+    parser.add_argument("--check", action="store_true", help="Validate configuration and TLS without starting")
+    args = parser.parse_args()
+    try:
+        cfg = json.loads((args.test_config or args.config).read_text(encoding="utf8"),
+                         object_pairs_hook=proposal_lab.unique_fields)
+        gateway = configured_gateway(cfg, args.test_config is not None)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        parser.error("Invalid gateway configuration for the selected mode")
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
     ctx.load_cert_chain(cfg["tls_cert"], cfg["tls_key"])
     if args.check:
         return
-    with BoundedTLSThreadingHTTPServer((cfg.get("bind", "127.0.0.1"), cfg.get("port", 8086)),
-                                       handler(gateway, clients), ssl_context=ctx, request_timeout_s=270) as server:
+    address = (cfg.get("bind", "127.0.0.1"), cfg.get("port", 8087 if args.test_config else 8086))
+    with BoundedTLSThreadingHTTPServer(address, handler(gateway, cfg["clients"]),
+                                       ssl_context=ctx, request_timeout_s=270) as server:
         server.serve_forever()
 
 

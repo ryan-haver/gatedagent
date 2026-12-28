@@ -64,6 +64,7 @@ gatedagent-claim = "enclave_approval.broker_claim:main"
 hitl = "hitl_core.cli:main"
 gatedagent-ledger = "hitl_ledger.service:main"
 gatedagent-gateway = "hitl_mcp_proxy.gateway:main"
+gatedagent-test-proposer = "hitl_mcp_proxy.proposal_lab:main"
 gatedagent-worker = "hitl_mcp_proxy.worker:main"
 
 [project.urls]

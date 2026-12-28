@@ -4,6 +4,8 @@ GatedAgent is built from the ground up to put a cryptographic FIDO2 passkey boun
 
 ## Deployment responsibilities
 
+For a first integration check, use the isolated [test_proposer role](TEST_PROPOSER.md). It accepts a fixed synthetic scenario and returns a simulation receipt. No access to a portal or worker is needed.
+
 | Component | Owner | Responsibility |
 | --- | --- | --- |
 | Agent and Hermes plugin | Agent team | Propose a specific operation, show the pinned link, wait and report the result. Keep infrastructure credentials outside the agent. |
