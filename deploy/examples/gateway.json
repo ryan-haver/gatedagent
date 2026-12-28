@@ -1,0 +1,20 @@
+{
+  "bind": "127.0.0.1",
+  "port": 8086,
+  "tls_cert": "/etc/gatedagent/keys/gateway.crt",
+  "tls_key": "/etc/gatedagent/keys/gateway.key",
+  "portal": "https://approve.example.com",
+  "ledger_socket": "/run/gatedagent-ledger/ledger.sock",
+  "workers": {
+    "fleet": "/run/gatedagent-worker-fleet/worker.sock"
+  },
+  "clients": [
+    {
+      "principal": "build-agent",
+      "tools": [
+        "fleet/promote_build"
+      ],
+      "token_sha256": "REPLACE_WITH_LOWERCASE_SHA256_OF_PROVISIONED_TOKEN"
+    }
+  ]
+}

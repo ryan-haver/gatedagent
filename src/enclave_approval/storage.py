@@ -1125,7 +1125,7 @@ class BaseApprovalStore:
                 (now,),
             ))
             stmts.append((
-                "UPDATE auth_challenges SET consumed_at = ? WHERE kind = 'stage2' AND consumed_at = 0",
+                "UPDATE auth_challenges SET consumed_at = ? WHERE kind IN ('stage2','change') AND consumed_at = 0",
                 (now,),
             ))
             _, ev_stmts = self._append_event_stmts(
@@ -1306,7 +1306,7 @@ class BaseApprovalStore:
         nonce_hex: str = "",
         ttl_s: int = 180,
     ) -> Dict[str, Any]:
-        if kind not in {"login", "register", "stepup", "stage2"}:
+        if kind not in {"login", "register", "stepup", "stage2", "change"}:
             raise ApprovalStoreError("INVALID_CHALLENGE_KIND")
         ch = challenge_override.strip() or secrets.base64.urlsafe_b64encode(secrets.token_bytes(32)).decode("ascii").rstrip("=")
 

@@ -147,7 +147,7 @@ GatedAgent ships portable **Agent Skills** compatible with **Claude Code, Codex,
 
 ## Integrate a Python agent
 
-Your platform team supplies the MCP broker endpoint and its approved tools. For an offline example and the boundaries between agent, gateway, portal and worker, see [Agent integration](./docs/AGENT_INTEGRATION.md).
+For ordered operations, the [Linux session pilot](docs/SESSION_PILOT.md) supplies a gateway, reviewer UI, ledger and worker. See the [MVP release checklist](docs/MVP_REVIEW.md). The single-plan example below uses a separate platform-supplied MCP broker. For an offline example and the boundaries between agent, gateway, portal and worker, see [Agent integration](./docs/AGENT_INTEGRATION.md).
 
 ```python
 from hermes_oob_approvals.client import OOBApprovalClient

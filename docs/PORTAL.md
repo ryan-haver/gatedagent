@@ -4,7 +4,7 @@ Use the portal on your configured enclave hostname. Confirm the hostname and acc
 
 ## Open a link
 
-A link such as `/?plan=pln_0000000000000001&enclave=studio&stage=secondary` limits the view to that request. The optional stage is `primary` or `secondary`. Missing, ambiguous or unsupported references offer no decision. Use **Return to inbox** to leave this view. A change session belongs to the separate session portal. During SSO the tab briefly keeps the query in session storage.
+A link such as `/?plan=pln_0000000000000001&enclave=studio&stage=secondary` limits the view to that request. The optional stage is `primary` or `secondary`. Missing, ambiguous or unsupported references offer no decision. Use **Return to inbox** to leave this view. With [session review enabled](SESSION_PILOT.md), an estate admin can open a session using its single cs parameter. Check each target, operation, revision and limit before using the passkey. During SSO the tab briefly keeps the query in session storage.
 
 The portal fetches all active summaries, displays 50 at a time and loads the selected version separately. It checks that version again before submitting a decision. If the request changed, refresh and inspect the new details. Requests without an eligible reviewer, an active passkey or an open approval window appear in **Waiting**. A denial or withdrawal may still be available.
 

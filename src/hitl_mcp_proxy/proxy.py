@@ -14,6 +14,7 @@ from __future__ import annotations
 import http.client
 import json
 import re
+import string
 import urllib.request
 
 from hermes_oob_approvals.client import _OPENER, read_tool_reply
@@ -22,6 +23,7 @@ from pathlib import Path
 from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Tuple
 
 from hitl_worker_sdk.verifier import WorkerVerifier
+from hitl_core.review import check_resolution
 
 
 @dataclass(frozen=True)
@@ -64,6 +66,15 @@ def load_adapter_manifests(manifest_dir: Path | str) -> Dict[str, AdapterManifes
                 display_template=str(entry["display_template"]),
                 undo_hint=str(entry.get("undo_hint", "")),
             )
+            if (not dom or not m.tool or not m.downstream_tool or m.tool in out or m.action_class != "D"
+                    or m.min_tier not in {"H1", "H2"} or not set(m.arg_patterns) <= allow):
+                raise ValueError(f"Invalid or duplicate adapter: {m.tool}")
+            for pattern in m.arg_patterns.values():
+                re.compile(pattern)
+            for template in (m.target_key_template, m.display_template):
+                for _, key, fmt, conversion in string.Formatter().parse(template):
+                    if key is not None and (key not in req or fmt or conversion):
+                        raise ValueError(f"Invalid template field for {m.tool}")
             out[m.tool] = m
     return out
 
@@ -88,7 +99,7 @@ class DownstreamMCPProxyWorker:
 
     def validate_args(self, tool: str, args: Mapping[str, Any]) -> Tuple[bool, str, Dict[str, Any]]:
         m = self.manifests.get(tool)
-        if not m:
+        if not m or m.domain != self.domain:
             return False, f"UNREGISTERED_ADAPTER_TOOL:{tool}", {}
         if not isinstance(args, Mapping):
             return False, "ARGS_MUST_BE_OBJECT", {}
@@ -101,6 +112,8 @@ class DownstreamMCPProxyWorker:
             return False, f"UNEXPECTED_ARGS:{','.join(extra)}", {}
         clean: Dict[str, Any] = {}
         for k, v in args.items():
+            if type(v) not in (str, bool, int) or len(str(v)) > 1024:
+                return False, "UNSUPPORTED_ARGUMENT_VALUE", {}
             pat = m.arg_patterns.get(k)
             if pat is not None and not re.fullmatch(pat, str(v)):
                 return False, f"ARG_PATTERN_MISMATCH:{k}", {}
@@ -121,7 +134,8 @@ class DownstreamMCPProxyWorker:
             tool=tool,
             normalized_params=clean,
             target_key=target_key,
-            facts={"downstream_tool": m.downstream_tool, "undo_hint": m.undo_hint, **clean},
+            facts={"downstream_tool": m.downstream_tool, "endpoint": self.downstream_mcp_url, "undo_hint": m.undo_hint, "display": display,
+                   "min_tier": m.min_tier, "action_class": m.action_class},
         )
         return {
             "ok": True,
@@ -161,6 +175,15 @@ class DownstreamMCPProxyWorker:
         return {"ok": reply["ok"], "state": reply.get("state", ""),
                 "downstream_tool": downstream_tool, "response": reply}
 
+    def _verify_mapping(self, tool, params, resolution):
+        current = self.resolve_step(tool, params)
+        if not current["ok"]:
+            return False, current["code"]
+        previous = {k: v for k, v in resolution.items() if not k.startswith("_verified_")}
+        same = (current["resolution"]["payload"]["facts"] == previous.get("payload", {}).get("facts")
+                and check_resolution({**current, "resolution": previous}, self.verifier.trust))
+        return (True, "OK") if same else (False, "ADAPTER_CHANGED")
+
     def execute_session_step(
         self,
         *,
@@ -177,6 +200,6 @@ class DownstreamMCPProxyWorker:
             expected_epoch=expected_epoch,
             ledger_call=ledger_call,
             validate_fn=lambda t, p, r: self.validate_args(t, p)[:2],
-            precheck_fn=lambda t, p, r: (True, "OK"),
+            precheck_fn=self._verify_mapping,
             execute_fn=lambda t, p: self._call_downstream_mcp(self.manifests[t].downstream_tool, p),
         )

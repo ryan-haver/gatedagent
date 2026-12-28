@@ -53,6 +53,7 @@ from hitl_core.state_machine import (
     scrub_denial_reason,
 )
 from hitl_core.trust import TrustBundle
+from hitl_core.review import check_resolution, review_tier
 
 
 class LedgerStore:
@@ -63,12 +64,14 @@ class LedgerStore:
         trust: TrustBundle,
         ledger_priv_key: Ed25519PrivateKey,
         ledger_key_id: str = "ledger-v1",
+        require_resolutions: bool = False,
         freeze_file: Path | str = "/etc/gatedagent/FREEZE",
         clock: Callable[[], int] = lambda: int(time.time()),
     ) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.trust = trust
+        self.require_resolutions = require_resolutions
         self.ledger_priv_key = ledger_priv_key
         self.ledger_key_id = ledger_key_id
         self.freeze_file = Path(freeze_file)
@@ -488,6 +491,7 @@ class LedgerStore:
             "operator_denial": denial,
             "cancel_receipt": cancel_receipt,
             "bundle_digest": str(ep["bundle_digest"]) if ep else "",
+            "prev_grant_digest": ep["prev_grant_digest"] if ep else None,
             "frozen_prefix_len": int(ep["frozen_prefix_len"]) if ep else 0,
             "amendment_reason": str(ep["amendment_reason"]) if ep else "",
             "steps": steps,
@@ -615,6 +619,9 @@ class LedgerStore:
                 # Normalize 1..N steps and compute digests
                 norm_steps: List[Dict[str, Any]] = []
                 for idx, st in enumerate(steps, start=1):
+                    if self.require_resolutions and not check_resolution(st, self.trust):
+                        con.execute("ROLLBACK")
+                        return {"ok": False, "code": "INVALID_WORKER_RESOLUTION"}
                     if not self._display_bound(st):
                         con.execute("ROLLBACK")
                         return {"ok": False, "code": f"STEP_{idx}_DISPLAY_NOT_BOUND_TO_EFFECT"}
@@ -742,6 +749,20 @@ class LedgerStore:
                     con.execute("ROLLBACK")
                     return {"ok": False, "code": t_code}
 
+                issued = int(claims.get("issued_at", 0))
+                first = int(s_row["first_issued_at"] or issued)
+                if (claims.get("epoch") != epoch or claims.get("steps") != steps
+                        or claims.get("bundle_digest") != ep_row["bundle_digest"]
+                        or claims.get("prev_grant_digest") != ep_row["prev_grant_digest"]
+                        or claims.get("frozen_prefix_len", 0) != prefix_len
+                        or claims.get("first_issued_at") != first or issued < first or issued > now
+                        or claims.get("session_not_after") != issued + terms["granted_session_ttl_s"]):
+                    con.execute("ROLLBACK")
+                    return {"ok": False, "code": "GRANT_REVISION_OR_TIME_MISMATCH"}
+                if self.require_resolutions and not all(check_resolution(s, self.trust) for s in steps[prefix_len:]):
+                    con.execute("ROLLBACK")
+                    return {"ok": False, "code": "INVALID_WORKER_RESOLUTION"}
+                strongest = review_tier(steps[prefix_len:])
                 # 2. Independently verify raw WebAuthn UV assertion against trust.json
                 check_step = prefix_len + 1 if prefix_len < len(steps) else len(steps)
                 ok_g, g_code, g_info = verify_approval_grant(
@@ -750,12 +771,16 @@ class LedgerStore:
                     expected_cs_id=cs_id,
                     expected_step=check_step,
                     expected_step_digest=str(steps[check_step - 1]["step_digest"]),
-                    required_min_tier=str(steps[check_step - 1].get("min_tier", "H1")),
+                    required_min_tier=strongest,
                     now=now,
                 )
                 if not ok_g:
                     con.execute("ROLLBACK")
                     return {"ok": False, "code": g_code}
+
+                if g_info["approver_owner"] == s_row["principal_id"]:
+                    con.execute("ROLLBACK")
+                    return {"ok": False, "code": "DISTINCT_APPROVER_REQUIRED"}
 
                 # 3. Check global active concurrency & cross-session resource_holds & hourly rate reservations
                 if not is_delta:
@@ -1070,7 +1095,7 @@ class LedgerStore:
                 if not isinstance(new_tail_steps, list) or len(new_tail_steps) < 1:
                     con.execute("ROLLBACK")
                     return {"ok": False, "code": "AMENDMENT_STEPS_REQUIRED"}
-                if len(new_tail_steps) > int(settings["max_steps_per_bundle"]):
+                if prefix_len - frozen_len + len(new_tail_steps) > int(settings["max_steps_per_bundle"]):
                     con.execute("ROLLBACK")
                     return {"ok": False, "code": f"TAIL_EXCEEDS_MAX_BUNDLE:{settings['max_steps_per_bundle']}"}
                 if prefix_len + len(new_tail_steps) > int(settings["max_total_steps_per_session"]):
@@ -1080,6 +1105,9 @@ class LedgerStore:
                 combined: List[Dict[str, Any]] = list(prefix)
                 for offset, st_in in enumerate(new_tail_steps):
                     step_num = prefix_len + offset + 1
+                    if self.require_resolutions and not check_resolution(st_in, self.trust):
+                        con.execute("ROLLBACK")
+                        return {"ok": False, "code": "INVALID_WORKER_RESOLUTION"}
                     if not self._display_bound(st_in):
                         con.execute("ROLLBACK")
                         return {"ok": False, "code": f"STEP_{step_num}_DISPLAY_NOT_BOUND_TO_EFFECT"}
@@ -1118,9 +1146,9 @@ class LedgerStore:
                     (cs_id, new_epoch, frozen_len, canonical_json(combined), b_digest, prev_ep["grant_digest"], reason[:300], amend_dl, now),
                 )
                 con.execute(
-                    "UPDATE sessions SET state='AMENDMENT_PENDING', epoch=?, fence_epoch=fence_epoch+1, "
+                    "UPDATE sessions SET state='AMENDMENT_PENDING', epoch=?, total_steps=?, fence_epoch=fence_epoch+1, "
                     "amendments_used=amendments_used+1, idle_paused_at=?, approval_deadline=?, updated_at=? WHERE cs_id=?",
-                    (new_epoch, now, amend_dl, now, cs_id),
+                    (new_epoch, len(combined), now, amend_dl, now, cs_id),
                 )
                 self._append_event(
                     con,
@@ -1459,6 +1487,7 @@ class LedgerStore:
                     not s_row
                     or str(s_row["state"]) != SessionState.ACTIVE.value
                     or int(s_row["fence_epoch"]) != int(expected_fence_epoch)
+                    or int(s_row["epoch"]) != int(att["epoch"])
                     or int(s_row["cursor"]) != int(att["step"])
                 ):
                     con.execute("UPDATE step_attempts SET status='ABORTED', finished_at=? WHERE attempt_id=?", (now, attempt_id))
@@ -1524,7 +1553,9 @@ class LedgerStore:
                     con.execute("ROLLBACK")
                     return {"ok": False, "code": f"ATTEMPT_ALREADY_SETTLED:{att['status']}"}
                 cs_id = str(att["cs_id"])
-                if str(a_payload.get("cs_id")) != cs_id or int(a_payload.get("step", -1)) != int(att["step"]):
+                if (any(a_payload.get(k) != att[k] for k in ("cs_id", "step", "attempt_id", "step_digest", "domain", "epoch"))
+                        or a_payload.get("outcome") != outcome
+                        or (att["status"] == "RESERVED" and outcome != "precondition_drift")):
                     con.execute("ROLLBACK")
                     return {"ok": False, "code": "ATTESTATION_MISMATCH"}
 
@@ -1541,7 +1572,12 @@ class LedgerStore:
                     (status_map[outcome], after_revoke, canonical_json(dict(result)), canonical_json(dict(attestation)), now, attempt_id),
                 )
 
-                if not after_revoke and str(s_row["state"]) == SessionState.STEP_RUNNING.value:
+                # Reservations precede mark_started. A late report from an older
+                # reservation must never settle another worker's running step.
+                live = (s_row["epoch"] == att["epoch"] and s_row["cursor"] == att["step"] and (
+                    (att["status"] == "STARTED" and s_row["state"] == SessionState.STEP_RUNNING.value)
+                    or (att["status"] == "RESERVED" and s_row["state"] == SessionState.ACTIVE.value)))
+                if live:
                     if outcome == "succeeded":
                         new_completed = int(s_row["completed_steps"]) + 1
                         new_cursor = int(s_row["cursor"]) + 1
@@ -1632,7 +1668,8 @@ class LedgerStore:
                     con.execute("ROLLBACK")
                     return {"ok": False, "code": "NOTHING_TO_RECORD"}
                 cs_id = str(att["cs_id"])
-                if (str(a_payload.get("cs_id")) != cs_id or int(a_payload.get("step", -1)) != int(att["step"])
+                if (a_payload.get("domain") != worker_domain or a_payload.get("epoch") != att["epoch"]
+                        or str(a_payload.get("cs_id")) != cs_id or int(a_payload.get("step", -1)) != int(att["step"])
                         or str(a_payload.get("attempt_id")) != attempt_id or str(a_payload.get("step_digest")) != str(att["step_digest"])
                         or str(a_payload.get("outcome")) != outcome):
                     con.execute("ROLLBACK")
@@ -1758,6 +1795,7 @@ class LedgerStore:
         bucket: Optional[str] = None,
         principal_id: Optional[str] = None,
         limit: int = 50,
+        summary: bool = False,
     ) -> Dict[str, Any]:
         with self._lock:
             con = self._connect()
@@ -1793,7 +1831,11 @@ class LedgerStore:
                     f"SELECT * FROM sessions {where} ORDER BY updated_at DESC LIMIT ?",
                     (*params, lim),
                 ).fetchall()
-                items = [self._format_session_view(con, r) for r in rows]
+                if summary:
+                    fields = ("cs_id", "epoch", "title", "principal_id", "state", "total_steps")
+                    items = [{k: row[k] for k in fields} for row in rows]
+                else:
+                    items = [self._format_session_view(con, r) for r in rows]
                 con.execute("COMMIT")
                 return {"ok": True, "count": len(items), "sessions": items}
             finally:
@@ -1883,6 +1925,7 @@ class LedgerStore:
         with self._lock:
             con = self._connect()
             try:
+                con.execute("BEGIN")
                 s_row = con.execute("SELECT * FROM sessions WHERE cs_id=?", (cs_id,)).fetchone()
                 if not s_row:
                     return {"ok": False, "code": "SESSION_NOT_FOUND"}

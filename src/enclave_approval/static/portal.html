@@ -25,6 +25,7 @@
     </div>
     <nav class="wrap" aria-label="Workspace" id="navigation" hidden>
       <button data-page="queue" aria-current="page">Approvals <span id="count" class="count"></span></button>
+      <button id="changes-link" data-page="changes" hidden>Change sessions</button>
       <button data-page="activity">Activity</button>
       <button data-page="enclaves" id="estate-link" hidden>Enclaves</button>
       <button data-page="audit">Audit log</button>
@@ -68,6 +69,7 @@
           <button data-group="waiting" aria-pressed="false">Waiting <span class="count" id="waiting-total"></span></button>
         </div>
       </section>
+      <section id="changes" aria-label="Ordered changes" hidden></section>
       <section id="activity" hidden>
         <label for="activity-query" class="sr">Search activity</label>
         <div class="filters row">

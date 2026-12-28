@@ -79,7 +79,8 @@ def read_tool_reply(response, request_id, timeout):
                         break
         value = dict(value) if isinstance(value, dict) else {}
         if result.get("isError"):
-            value.update(ok=False, code="MCP_TOOL_ERROR")
+            value["ok"] = False
+            value.setdefault("code", "MCP_TOOL_ERROR")
         if type(value.get("ok")) is not bool:
             return {**value, "ok": False, "code": "MCP_MISSING_OUTCOME", "state": "unknown"}
         return value

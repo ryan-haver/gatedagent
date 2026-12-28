@@ -7,13 +7,13 @@ GatedAgent is built from the ground up to put a cryptographic FIDO2 passkey boun
 | Component | Owner | Responsibility |
 | --- | --- | --- |
 | Agent and Hermes plugin | Agent team | Propose a specific operation, show the pinned link, wait and report the result. Keep infrastructure credentials outside the agent. |
-| MCP gateway | Platform team, supplied separately | Authenticate the calling principal, authorize the tool, validate scope and route to the broker. Provide the stage/status/wait/apply or change-session tools your agents call. |
+| MCP gateway | Platform team | Configure the supplied ordered gateway with per-client scopes. Supply a separate broker for single-plan stage/status/wait/apply tools. |
 | Single-plan portal and broker | Operations team | Deploy the supplied portal and integrate the durable claim journal with the isolated executor. The portal serves HTTP approval APIs. |
-| Ordered-session portal | Platform team, supplied separately | Show the session ID, revision, exact ordered operations, prior completed steps and operator limits. Collect the session grant and deliver it to the ledger. |
-| Ledger and domain worker | Infrastructure team | Run the ledger IPC service and integrate the worker library under separate Linux identities. Resolve reviewed tools, verify grants, record outcomes and reconcile with independent readback. |
+| Ordered-session portal | Operations team, opt-in portal mode | Show the session ID, revision, exact ordered operations, prior completed steps and operator limits. Collect the session grant and deliver it to the ledger. |
+| Ledger and domain worker | Infrastructure team | Run the ledger IPC service and configure the supplied worker under separate Linux identities. Resolve reviewed tools, verify grants, record outcomes and reconcile with independent readback. |
 | Downstream MCP service | Service owner | Implement the approved tool, enforce scoped credentials and provide operation identifiers and reliable completion evidence. |
 
-The Compose lab provides the single-plan portal, storage and relay components. The gateway URL below is illustrative. The gateway and the session portal must agree on the pinned session link `https://sessions.example.com/?cs=<cs_id>`. Leave ordered tools disabled until that service is ready.
+The Compose lab provides the single-plan portal, storage and relay components. The [Linux pilot](SESSION_PILOT.md) runs the ordered services. Pin the session link to the configured portal origin, for example https://approve.example.com/?cs=cs_1234567890abcdef. The Python example below requires a single-plan broker.
 
 ## 1. Framework-Agnostic Python Client (`OOBApprovalClient`)
 
@@ -50,7 +50,7 @@ plugins:
         estate: primary
         profile_role: admin
         approve_base_url: https://approve.example.com
-        change_session_base_url: https://sessions.example.com
+        change_session_base_url: https://approve.example.com
         trusted_broker_servers:
           - ops_broker
         auto_wait_enabled: true

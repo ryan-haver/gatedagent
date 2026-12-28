@@ -42,11 +42,15 @@ def portal(tmp_path):
     app.test_address = server.server_address
     token = db.create_session(principal_id="alex", auth_method="oidc")
 
-    def request(path, user=True):
+    def request(path, user=True, body=None):
         conn = http.client.HTTPConnection(*server.server_address, timeout=5)
         try:
             headers = {"Cookie": f"{SESSION_COOKIE}={token}"} if user else {}
-            conn.request("GET", path, headers=headers)
+            if body is not None:
+                headers.update({"Origin": "https://" + policy.portal_fqdn, "Content-Type": "application/json"})
+                conn.request("POST", path, body=json.dumps(body), headers=headers)
+            else:
+                conn.request("GET", path, headers=headers)
             resp = conn.getresponse()
             data = resp.read().decode("utf-8")
             assert "no-store" in resp.getheader("Cache-Control")

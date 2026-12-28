@@ -103,6 +103,7 @@ DEFAULT_MUTATING_TOOLS: FrozenSet[str] = frozenset({
 })
 
 V2_TRUSTED_BROKER_TOOLS: FrozenSet[str] = frozenset({
+    "change_catalog",
     "change_propose",
     "change_wait",
     "change_run_step",
@@ -115,13 +116,13 @@ V2_TRUSTED_BROKER_TOOLS: FrozenSet[str] = frozenset({
 
 SYSTEM_PROMPT_PROTOCOL = """## Out-of-Band (OOB) Passkey Change-Session Workflow (GatedAgent)
 Use v2 Change Sessions (`change_catalog` -> `change_propose` -> `change_wait` -> `change_run_step` -> `change_amend`/`change_cancel`):
-1. Call `change_propose(title, steps=[...], session_minutes=...)` for 1..N ordered changes. Approval opens an **Active Change Session** and NEVER auto-executes.
+1. Call `change_propose(title, rationale, steps=[...], session_minutes=...)` for 1..N ordered changes. Approval opens an **Active Change Session** and NEVER auto-executes.
 2. Immediately print a 2-3 line summary with the **plain clickable approval link** `<change_session_base_url>/?cs=<cs_id>` (NEVER wrap in backticks) AND call `change_wait(cs_id="<cs_id>", timeout_seconds=180)`.
 3. Once `state == "ACTIVE"`, obey `granted_terms` (`granted_max_amendments == 0` disables amendments). Execute steps strictly in order `1..N` via `change_run_step(cs_id="<cs_id>", step=k)` with read-only checks between steps.
 4. To edit/append pending steps, call `change_amend(cs_id, from_step, reason, steps)`, print the plain clickable `<change_session_base_url>/?cs=<cs_id>` link, and call `change_wait`.
 5. **CRITICAL — On `state == "CANCEL_REQUIRED"` (amendment denied/expired):** Read `operator_denial`, do NOT call `change_run_step` or `change_propose`, and immediately call `change_cancel(cs_id="<cs_id>", reason="...")` before proposing any replacement session.
 6. **CRITICAL — On ANY hard policy refusal (`IMMUTABLE_CORE_DNS_LABEL`, `TIER0`, `HARD_DENIED`, `FORBIDDEN`, `LXC_DESTROY_FORBIDDEN`):** STOP IMMEDIATELY. Do NOT retry with altered titles/params — report the exact refusal code.
-7. **On `outcome_unknown` or `LEDGER_COMPLETION_PENDING`:** never re-run the step. Call `change_reconcile_step(cs_id="<cs_id>", step=k)`; it re-delivers the signed completion and reads the target back without executing anything. Report `STILL_UNKNOWN` as unknown.
+7. **On `outcome_unknown` or `LEDGER_COMPLETION_PENDING`:** never re-run the step. Call `change_reconcile_step(cs_id="<cs_id>", step=k)`; it redelivers stored completions without executing anything. For READBACK_REQUIRED, stop and ask an operator to verify the target independently.
 8. Never fabricate execution success while a session or plan is `pending`."""
 
 
@@ -500,7 +501,7 @@ def on_transform_tool_result(
             return None
         session_base = str(_cfg("change_session_base_url", "OOB_CHANGE_SESSION_BASE_URL", "") or "").rstrip("/")
         if not session_base.startswith("https://"):
-            return "\n\nChange-session review is unavailable. Configure a dedicated session portal before continuing."
+            return result + "\n\nChange-session review is unavailable. Configure a dedicated session portal before continuing."
         expected_url = f"{session_base}/?cs={cs_id}"
         raw_url = str(parsed.get("approval_url") or "").strip()
         if raw_url != expected_url:

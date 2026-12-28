@@ -10,6 +10,7 @@ GatedAgent is built on top of—and optionally orchestrates—open-source librar
 
 | Project | License | Role in GatedAgent | Upstream URL |
 | :--- | :--- | :--- | :--- |
+| **PyJWT** | MIT | Signed OIDC ID token validation | https://github.com/jpadilla/pyjwt |
 | **`cryptography`** (PyCA) | Apache-2.0 OR BSD-3-Clause | Ed25519 signing/verification, X.509 certificate generation/inspection, TLS/PKI helpers | https://github.com/pyca/cryptography |
 | **`webauthn` (`py_webauthn`)** (Duo Labs) | BSD-3-Clause | Strict server-side FIDO2 / WebAuthn registration and User-Verified (UV) assertion verification | https://github.com/duo-labs/py_webauthn |
 | **`cbor2`** (transitive via `webauthn`) | MIT | CBOR / COSE WebAuthn key and attestation decoding | https://github.com/agronholm/cbor2 |

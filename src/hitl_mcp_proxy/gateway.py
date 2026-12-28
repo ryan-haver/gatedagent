@@ -1,0 +1,260 @@
+"""Stateless tools-only MCP for provisioned service clients. No downstream credentials."""
+import argparse
+import hashlib
+import hmac
+import json
+import re
+import ssl
+import time
+from functools import partial
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from enclave_approval.tls_server import BoundedTLSThreadingHTTPServer
+from hitl_core.canonical import canonical_bytes
+from hitl_ledger.ipc import call_unix_rpc
+
+CS = {"type": "string", "pattern": "^cs_[a-f0-9]{16}$"}
+INDEX = {"type": "integer", "minimum": 1, "maximum": 20}
+TEXT = {"type": "string", "minLength": 1, "maxLength": 500}
+STEPS = {"type": "array", "minItems": 1, "maxItems": 12, "items": {
+    "type": "object", "required": ["domain", "tool", "params"], "additionalProperties": False,
+    "properties": {"domain": TEXT, "tool": TEXT, "params": {"type": "object"}}}}
+
+
+def tool(name, description, required=(), **fields):
+    return {"name": "change_" + name, "description": description, "inputSchema": {
+        "type": "object", "properties": fields, "required": list(required), "additionalProperties": False}}
+
+
+TOOLS = {t["name"]: t for t in [
+    tool("catalog", "List reviewed operations available to this caller."),
+    tool("propose", "Request a human review. Never runs a step.", ("title", "rationale", "steps"),
+         title={**TEXT, "maxLength": 180}, rationale=TEXT, steps=STEPS,
+         session_minutes={"type": "integer", "minimum": 5, "maximum": 120}),
+    tool("status", "Read the current session without extending its idle limit.", ("cs_id",), cs_id=CS),
+    tool("wait", "Wait for a decision without executing.", ("cs_id",), cs_id=CS,
+         timeout_seconds={"type": "integer", "minimum": 1, "maximum": 240}),
+    tool("amend", "Replace the pending tail and require a fresh decision.", ("cs_id", "from_step", "steps", "reason"),
+         cs_id=CS, from_step=INDEX, steps=STEPS, reason={**TEXT, "maxLength": 300}),
+    tool("cancel", "Cancel remaining work.", ("cs_id",), cs_id=CS, reason=TEXT),
+    tool("run_step", "Run exactly the current approved step.", ("cs_id", "step"), cs_id=CS, step=INDEX, epoch=INDEX),
+    tool("reconcile_step", "Redeliver persisted outcomes. Unknown effects require operator readback.",
+         ("cs_id", "step"), cs_id=CS, step=INDEX),
+]}
+
+
+def validate(schema, value):
+    """Validate the small closed input schema published by this endpoint."""
+    kind = schema["type"]
+    if kind == "object":
+        if not isinstance(value, dict) or not set(schema.get("required", ())) <= value.keys():
+            raise ValueError()
+        if "properties" in schema:
+            for key, item in value.items():
+                validate(schema["properties"][key], item)
+    elif kind == "array":
+        if not isinstance(value, list) or not schema["minItems"] <= len(value) <= schema["maxItems"]:
+            raise ValueError()
+        for item in value:
+            validate(schema["items"], item)
+    elif kind == "integer":
+        if type(value) is not int or not schema["minimum"] <= value <= schema["maximum"]:
+            raise ValueError()
+    elif (not isinstance(value, str) or not value.strip() or len(value) > schema.get("maxLength", 500)
+          or ("pattern" in schema and not re.fullmatch(schema["pattern"], value))):
+        raise ValueError()
+
+
+def public_session(row):
+    return {k: row[k] for k in ("cs_id", "epoch", "state", "state_cause", "cursor", "completed_steps",
+            "total_steps", "granted_terms", "next_action", "next_step", "operator_denial", "session_not_after",
+            "idle_deadline", "approval_deadline")}
+
+
+class Gateway:
+    def __init__(self, ledger, workers, portal):
+        parsed = urlsplit(portal)
+        if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+                or parsed.path not in ("", "/") or parsed.query or parsed.fragment):
+            raise ValueError("Expected an HTTPS portal origin")
+        self.ledger, self.workers, self.portal = ledger, workers, portal.rstrip("/")
+
+    def invoke(self, principal, allowed, name, args):
+        if name not in TOOLS:
+            return {"ok": False, "code": "UNKNOWN_TOOL"}
+        try:
+            validate(TOOLS[name]["inputSchema"], args)
+            if len(canonical_bytes(args)) > 32768:
+                raise ValueError()
+        except (KeyError, TypeError, ValueError):
+            return {"ok": False, "code": "INVALID_ARGUMENTS"}
+        if name == "change_catalog":
+            items = []
+            for domain, worker in self.workers.items():
+                if any(k.startswith(domain + "/") for k in allowed):
+                    result = worker("catalog", {})
+                    if not result.get("ok"):
+                        return {"ok": False, "code": "CATALOG_UNAVAILABLE"}
+                    items.extend(t for t in result["tools"] if domain + "/" + t["tool"] in allowed)
+            return {"ok": True, "tools": items}
+        base = {"principal_id": principal}
+        if "cs_id" in args:
+            base["cs_id"] = args["cs_id"]
+        if name in ("change_propose", "change_amend"):
+            resolved = []
+            for item in args["steps"]:
+                domain = item["domain"]
+                if domain not in self.workers or domain + "/" + item["tool"] not in allowed:
+                    return {"ok": False, "code": "TOOL_OUT_OF_SCOPE"}
+                step = self.workers[domain]("resolve", {"tool": item["tool"], "params": item["params"]})
+                if not step.get("ok"):
+                    return {"ok": False, "code": step.get("code", "RESOLUTION_FAILED")}
+                resolved.append(step)
+            if name == "change_propose":
+                result = self.ledger("propose_session", dict(base, title=args["title"], rationale=args["rationale"],
+                    steps=resolved, requested_ttl_s=args["session_minutes"] * 60 if "session_minutes" in args else None))
+            else:
+                result = self.ledger("propose_amendment", dict(base, new_tail_steps=resolved,
+                    from_step=args["from_step"], reason=args["reason"]))
+        elif name == "change_cancel":
+            result = self.ledger("cancel_session", dict(base, reason=args.get("reason", "")))
+        else:
+            end = time.monotonic() + args.get("timeout_seconds", 30)
+            while True:
+                result = self.ledger("get_session", base)
+                if (name != "change_wait" or not result.get("ok") or time.monotonic() >= end
+                        or result["session"]["state"] not in {"PENDING_APPROVAL", "AMENDMENT_PENDING"}):
+                    break
+                time.sleep(min(1, max(0, end - time.monotonic())))
+        if not result.get("ok"):
+            return {"ok": False, "code": result.get("code", "LEDGER_UNAVAILABLE")}
+        row = result["session"]
+        if name in ("change_run_step", "change_reconcile_step"):
+            index = args["step"]
+            if index > len(row["steps"]) or args.get("epoch", row["epoch"]) != row["epoch"]:
+                return {"ok": False, "code": "STALE_STEP"}
+            spec = row["steps"][index - 1]
+            domain = spec["domain"]
+            if domain not in self.workers or domain + "/" + spec["tool"] not in allowed:
+                return {"ok": False, "code": "TOOL_OUT_OF_SCOPE"}
+            if name == "change_run_step":
+                if row["state"] != "ACTIVE" or row["cursor"] != index:
+                    return {"ok": False, "code": "STEP_NOT_READY", **public_session(row)}
+                executed = self.workers[domain]("run", dict(base, step=index, epoch=row["epoch"]))
+                view = {k: executed[k] for k in ("ok", "code", "attempt_id", "outcome", "completion_pending")
+                        if k in executed}
+                if executed.get("session"):
+                    view.update(public_session(executed["session"]))
+                return view
+            epoch = row["epoch"]
+            if not any(a["step"] == index and a["epoch"] == epoch for a in row["attempts"]):
+                return {"ok": False, "code": "NO_ATTEMPT"}
+            self.workers[domain]("redeliver", base)
+            latest = self.ledger("get_session", base)
+            if not latest.get("ok"):
+                return {"ok": False, "code": "STATUS_UNAVAILABLE"}
+            row = latest["session"]
+            if row["epoch"] != epoch:
+                return {"ok": False, "code": "STALE_STEP"}
+            if row["completed_steps"] < index:
+                return {"ok": False, "code": "READBACK_REQUIRED", **public_session(row)}
+        out = {"ok": True, **public_session(row)}
+        if name in ("change_amend", "change_propose"):
+            out.update(plan_ready=True, approval_url=f"{self.portal}/?cs={row['cs_id']}",
+                       steps=[{k: s[k] for k in ("step", "tool", "display")} for s in row["steps"]])
+        return out
+
+
+def handler(gateway, clients):
+    class MCPHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def send_json(self, status, value):
+            body = json.dumps(value).encode() if value is not None else b""
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            self.send_json(405, None)
+
+        def do_POST(self):
+            if self.path != "/mcp" or self.headers.get("Origin") is not None:
+                return self.send_json(403, None)
+            auth = self.headers.get("Authorization", "")
+            digest = hashlib.sha256(auth[7:].encode()).hexdigest()
+            client = next((c for c in clients if hmac.compare_digest(c["token_sha256"], digest)), None)
+            if not auth.startswith("Bearer ") or len(auth) < 39 or not client:
+                return self.send_json(401, None)
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 65536 or self.headers.get_content_type() != "application/json":
+                    return self.send_json(400, None)
+                msg = json.loads(self.rfile.read(length))
+                if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
+                    return self.send_json(400, None)
+                method = msg["method"]
+                if "id" not in msg:
+                    return self.send_json(202 if method.startswith("notifications/") else 400, None)
+                params = msg.get("params", {})
+                envelope = {"jsonrpc": "2.0", "id": msg["id"]}
+                if method == "initialize":
+                    result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+                              "serverInfo": {"name": "gatedagent", "version": "1.0.0"}}
+                elif method == "ping":
+                    result = {}
+                elif method == "tools/list":
+                    result = {"tools": list(TOOLS.values())}
+                elif method == "tools/call":
+                    answer = gateway.invoke(client["principal"], client["tools"], params["name"], params.get("arguments", {}))
+                    result = {"isError": not answer.get("ok"), "structuredContent": answer,
+                              "content": [{"type": "text", "text": json.dumps(answer)}]}
+                else:
+                    return self.send_json(200, dict(envelope, error={"code": -32601, "message": "Unknown method"}))
+                self.send_json(200, dict(envelope, result=result))
+            except (KeyError, ValueError, TypeError, AttributeError):
+                self.send_json(400, None)
+            except OSError:
+                self.send_json(503, None)
+    return MCPHandler
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--check", action="store_true", help="Validate configuration and TLS without starting")
+    args = parser.parse_args()
+    cfg = json.loads(args.config.read_text(encoding="utf8"))
+    clients = cfg["clients"]
+    if (not clients or any(not re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", c["principal"])
+                           or not re.fullmatch("[a-f0-9]{64}", c["token_sha256"])
+                           or not isinstance(c["tools"], list) or not c["tools"] for c in clients)
+            or len({c["token_sha256"] for c in clients}) != len(clients)
+            or len({c["principal"] for c in clients}) != len(clients)):
+        parser.error("Configure unique client identities, token digests and tool scopes")
+    for c in clients:
+        for scope in c["tools"]:
+            if (not isinstance(scope, str) or scope.count("/") != 1 or not scope.split("/")[1]
+                    or scope.split("/")[0] not in cfg["workers"]):
+                parser.error("Each scope must name a configured domain and tool")
+    gateway = Gateway(partial(call_unix_rpc, cfg["ledger_socket"]),
+                      {d: partial(call_unix_rpc, path, timeout=60) for d, path in cfg["workers"].items()},
+                      cfg["portal"])
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.load_cert_chain(cfg["tls_cert"], cfg["tls_key"])
+    if args.check:
+        return
+    with BoundedTLSThreadingHTTPServer((cfg.get("bind", "127.0.0.1"), cfg.get("port", 8086)),
+                                       handler(gateway, clients), ssl_context=ctx, request_timeout_s=270) as server:
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

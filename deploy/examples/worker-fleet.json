@@ -1,0 +1,11 @@
+{
+  "domain": "fleet",
+  "ledger_socket": "/run/gatedagent-ledger/ledger.sock",
+  "worker_socket": "/run/gatedagent-worker-fleet/worker.sock",
+  "trust": "/etc/gatedagent/trust.json",
+  "key": "/etc/gatedagent/keys/fleet.key",
+  "state_db": "/var/lib/gatedagent-worker-fleet/state.db",
+  "manifests": "/etc/gatedagent/manifests/fleet",
+  "token_file": "/etc/gatedagent/keys/fleet.token",
+  "downstream_url": "https://test-deploy.example.com/mcp"
+}

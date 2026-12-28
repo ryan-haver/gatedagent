@@ -135,7 +135,7 @@ def export_trust_json_from_credentials_db(
     portal_relay_pub_path: Optional[Path | str] = None,
     ledger_pub_path: Optional[Path | str] = None,
     worker_pub_paths: Optional[Mapping[str, Path | str]] = None,
-    owner: str = "admin",
+    owner: str = "",
     default_tier: str = "H1",
 ) -> Dict[str, Any]:
     """Export existing enrolled Passkey COSE_Key(s) from credentials.db without re-enrollment."""
@@ -143,18 +143,22 @@ def export_trust_json_from_credentials_db(
     con.row_factory = sqlite3.Row
     try:
         rows = con.execute(
-            "SELECT credential_id, label, public_key_b64, sign_count, created_at FROM webauthn_credentials ORDER BY created_at ASC"
+            """SELECT credential_id, principal_id, label, public_key_b64, created_at
+               FROM webauthn_credentials WHERE status='ACTIVE' AND (?='' OR principal_id=?)
+               ORDER BY created_at, credential_id""", (owner, owner)
         ).fetchall()
     finally:
         con.close()
 
+    if not rows:
+        raise ValueError("NO_ACTIVE_CREDENTIALS_FOR_EXPORT")
     humans: List[Dict[str, Any]] = []
     for r in rows:
         humans.append(
             {
                 "credential_id": str(r["credential_id"]),
                 "label": str(r["label"]),
-                "owner": owner,
+                "owner": str(r["principal_id"]),
                 "tier": default_tier,
                 "public_key_cose_b64": str(r["public_key_b64"]),
                 "synced_passkey": True,
@@ -163,17 +167,16 @@ def export_trust_json_from_credentials_db(
         )
 
     portal_pubs: Dict[str, str] = {}
-    if portal_relay_pub_path and Path(portal_relay_pub_path).is_file():
+    if portal_relay_pub_path:
         portal_pubs["portal-v1"] = Path(portal_relay_pub_path).read_text(encoding="utf-8").strip()
 
     ledger_pubs: Dict[str, str] = {}
-    if ledger_pub_path and Path(ledger_pub_path).is_file():
+    if ledger_pub_path:
         ledger_pubs["ledger-v1"] = Path(ledger_pub_path).read_text(encoding="utf-8").strip()
 
     worker_pubs: Dict[str, str] = {}
     for domain, ppath in (worker_pub_paths or {}).items():
-        if Path(ppath).is_file():
-            worker_pubs[str(domain)] = Path(ppath).read_text(encoding="utf-8").strip()
+        worker_pubs[str(domain)] = Path(ppath).read_text(encoding="utf-8").strip()
 
     return {
         "version": 2,

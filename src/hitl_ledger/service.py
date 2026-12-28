@@ -6,6 +6,7 @@ Listens ONLY on /run/gatedagent/ledger.sock with strict per-method SO_PEERCRED U
 
 from __future__ import annotations
 
+import argparse
 import os
 from pathlib import Path
 from typing import Any, Dict
@@ -16,7 +17,7 @@ from hitl_ledger.ipc import serve_unix_rpc
 from hitl_ledger.store import LedgerStore
 
 SOCK_PATH = os.environ.get("HITL_LEDGER_SOCK", "/run/gatedagent/ledger.sock")
-DB_PATH = os.environ.get("HITL_LEDGER_DB", "/var/lib/gatedagent/ledger.db")
+DB_PATH = os.environ.get("HITL_LEDGER_DB", "/var/lib/gatedagent/sessions/ledger.db")
 TRUST_PATH = os.environ.get("HITL_TRUST_PATH", "/etc/gatedagent/trust.json")
 LEDGER_KEY_PATH = os.environ.get("HITL_LEDGER_KEY", "/etc/gatedagent/keys/ledger.key")
 
@@ -62,7 +63,7 @@ def make_handler(store: LedgerStore):
     def handle(method: str, params: Dict[str, Any], peer_user: str) -> Dict[str, Any]:
         if method == "propose_session":
             return store.propose_session(
-                principal_id=str(params.get("principal_id", "hermes-admin")),
+                principal_id=str(params["principal_id"]),
                 title=str(params.get("title", "")),
                 rationale=str(params.get("rationale", "")),
                 steps=params.get("steps") or [],
@@ -87,7 +88,7 @@ def make_handler(store: LedgerStore):
         if method == "propose_amendment":
             return store.propose_amendment(
                 cs_id=str(params.get("cs_id", "")),
-                principal_id=str(params.get("principal_id", "hermes-admin")),
+                principal_id=str(params["principal_id"]),
                 from_step=int(params.get("from_step", 0)),
                 new_tail_steps=params.get("new_tail_steps") or [],
                 reason=str(params.get("reason", "")),
@@ -96,7 +97,7 @@ def make_handler(store: LedgerStore):
         if method == "cancel_session":
             return store.cancel_session(
                 cs_id=str(params.get("cs_id", "")),
-                principal_id=str(params.get("principal_id", "hermes-admin")),
+                principal_id=str(params["principal_id"]),
                 reason=str(params.get("reason", "")),
             )
         if method == "force_revoke":
@@ -151,6 +152,7 @@ def make_handler(store: LedgerStore):
                 bucket=params.get("bucket"),
                 principal_id=params.get("principal_id"),
                 limit=int(params.get("limit", 50)),
+                summary=bool(params.get("summary")),
             )
         if method == "get_settings":
             return store.get_settings()
@@ -175,9 +177,16 @@ def make_handler(store: LedgerStore):
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="Validate ledger key and trust without starting")
+    args = parser.parse_args()
     trust = load_trust_bundle(TRUST_PATH)
     priv = load_ed25519_private(LEDGER_KEY_PATH)
-    store = LedgerStore(DB_PATH, trust=trust, ledger_priv_key=priv)
+    if priv.public_key() != trust.ledger_pubkeys.get("ledger-v1"):
+        parser.error("Ledger identity does not match trust bundle")
+    if args.check:
+        return
+    store = LedgerStore(DB_PATH, trust=trust, ledger_priv_key=priv, require_resolutions=True)
     handle = make_handler(store)
 
     serve_unix_rpc(

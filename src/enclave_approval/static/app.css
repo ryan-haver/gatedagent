@@ -184,3 +184,12 @@ summary:hover { color: var(--accent); }
 @media (forced-colors: active) {
   .request[aria-expanded="true"] { border-left: 4px solid Highlight; }
 }
+
+.session-list, .session-layout { margin-top: 18px; }
+.session-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(290px, 34%); gap: 18px; align-items: start; }
+.change-step { border-top: 1px solid var(--line); padding: 18px 0; margin-top: 16px; }
+.change-step h3 { margin-block: 8px; }
+.session-controls { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.session-controls button { min-height: 44px; }
+.session-controls .facts { grid-template-columns: 1fr; margin: 0; }
+@media (max-width: 800px) { .session-layout { grid-template-columns: minmax(0, 1fr); } }

@@ -23,7 +23,7 @@ When the broker exposes `change_*` tools:
 5. To modify remaining pending steps, call `change_amend(cs_id, from_step, reason, steps)`, print the plain clickable link, and call `change_wait`.
 6. **On `state == "CANCEL_REQUIRED"`:** Read `operator_denial`, do **not** call `change_run_step` or `change_propose`, and immediately call `change_cancel(cs_id=..., reason=...)` before proposing any replacement.
 7. **On hard policy refusal (`TIER0`, `HARD_DENIED`, `FORBIDDEN`, `LXC_DESTROY_FORBIDDEN`):** Stop immediately and report the exact refusal code without retrying with altered parameters.
-8. **On `outcome_unknown`:** Never blindly re-execute. Call `change_reconcile_step(cs_id=..., step=k)` to read back target state without re-running the mutation.
+8. **On `outcome_unknown`:** Never blindly re-execute. Call `change_reconcile_step(cs_id=..., step=k)` to redeliver a persisted completion. For READBACK_REQUIRED, stop and request independent operator readback.
 
 ## 3. Single-Action Enclave Plans
 

@@ -205,6 +205,17 @@ def _cmd_portal(args: argparse.Namespace) -> int:
         if oidc_cfg.redirect_uri != f"https://{pol.portal_fqdn}/auth/oidc/callback":
             raise ValueError("OIDC_REDIRECT_URI_MISMATCH")
     tls_enabled = bool(args.tls_cert and args.tls_key)
+    review = None
+    if args.session_socket or args.session_trust:
+        from functools import partial
+        from hitl_core.trust import load_trust_bundle
+        from hitl_ledger.ipc import call_unix_rpc
+        from .change_sessions import SessionReview
+
+        if not (sys.platform == "linux" and args.session_socket and args.session_trust and tls_enabled):
+            raise ValueError("Session review requires Linux, TLS, --session-socket and --session-trust")
+        review = SessionReview(store, partial(call_unix_rpc, args.session_socket, timeout=5),
+                               load_trust_bundle(args.session_trust), args.evidence_admin)
     app = PortalApp(
         pol,
         store,
@@ -213,6 +224,7 @@ def _cmd_portal(args: argparse.Namespace) -> int:
         receipt_key_pem=receipt_key_pem,
         receipt_kid=args.receipt_kid or args.peer_kid,
         oidc_config=oidc_cfg,
+        session_review=review,
         hub_clients=hub_clients or None,
         tracker_db_path=Path(args.tracker_db) if args.tracker_db else None,
         expected_enclaves=args.expected_enclave,
@@ -476,6 +488,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             p.add_argument("--receipt-key", default="")
             p.add_argument("--receipt-kid", default="")
             p.add_argument("--oidc-config", default=os.environ.get("GATEDAGENT_OIDC_CONFIG", ""))
+            p.add_argument("--session-socket", default="")
+            p.add_argument("--session-trust", default="")
+            p.add_argument("--evidence-admin", action="append", default=[])
             p.add_argument("--expected-enclave", action="append", default=[])
             p.add_argument("--hub-url", default="")
             p.add_argument("--hub-cert", default="")

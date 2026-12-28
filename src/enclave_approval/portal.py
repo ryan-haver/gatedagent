@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import parse_qs, urlparse
 
+from .change_sessions import SessionReview
 from .events import sign_approval_denial, sign_approval_receipt
 from .hub_sync import HubClient
 from .oidc_client import OIDCConfig, build_authorize_url, exchange_code_and_get_principal, generate_pkce_pair
@@ -112,8 +113,10 @@ class PortalApp:
         prelogin_rate_limit_per_min: int = 20,
         tls_cert_path: Optional[Path] = None,
         certs_dir: Optional[Path] = None,
+        session_review: Optional[SessionReview] = None,
     ) -> None:
         self.policy = policy
+        self.session_review = session_review
         self.store = store
         self.peer_kid = peer_kid
         self.broker_token = broker_token
@@ -621,6 +624,14 @@ class PortalApp:
                 tracker_status = "incomplete"
             if tracker_status != "observed":
                 failures.append("tracker_" + tracker_status)
+        session_status = "disabled"
+        if self.session_review:
+            try:
+                self.session_review.rpc("get_settings")
+                session_status = "available"
+            except ApprovalStoreError:
+                session_status = "unavailable"
+                failures.append("session_ledger_unavailable")
         healthy = len(failures) == 0
         payload = {
             "ok": healthy,
@@ -636,6 +647,7 @@ class PortalApp:
             "hub_probes": hub_probes,
             "ntp": ntp,
             "tracker_status": tracker_status,
+            "session_ledger": session_status,
             "relay_backlog": backlog,
             "relay_limit": self.store.max_outbox_pending if self.store.configured_hub_ids else None,
             "tracker_heads": tracker_heads,
@@ -861,6 +873,7 @@ class PortalApp:
                             "is_estate_tracker": app.policy.is_primary,
                             "tracker_configured": bool(app.tracker_db_path and app.tracker_db_path.is_file()),
                             "hub_configured": bool(app.hub_clients),
+                            "session_review": bool(app.session_review and is_admin),
                             "can_review_estate": is_admin and app.policy.is_primary,
                             "can_review_primary": principal in app.policy.owner_principals,
                             "can_review_secondary": principal in app.policy.secondary_principals,
@@ -871,6 +884,16 @@ class PortalApp:
                             "bootstrap_available": (is_admin and app._bootstrap_token_ready()),
                             "credentials": [self._public_cred_view(c) for c in creds],
                         })
+                        return
+
+                    if parsed.path == "/api/changes" and app.session_review:
+                        sess = self._session()
+                        if not sess or sess["principal_id"] not in app.admin_principals:
+                            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error_code": "REVIEWER_REQUIRED"})
+                            return
+                        ids = parse_qs(parsed.query, keep_blank_values=True).get("cs", [])
+                        self._send_json(HTTPStatus.OK, app.session_review.read(
+                            sess["principal_id"], ids[0] if len(ids) == 1 else "" if ids else None))
                         return
 
                     if parsed.path == "/api/audit":
@@ -1122,6 +1145,14 @@ class PortalApp:
                         self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error_code": "AUTH_REQUIRED"})
                         return
                     principal = str(sess["principal_id"])
+
+                    if parsed.path.startswith("/api/changes/") and app.session_review:
+                        if principal not in app.admin_principals:
+                            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error_code": "REVIEWER_REQUIRED"})
+                            return
+                        self._send_json(HTTPStatus.OK, app.session_review.decide(
+                            parsed.path.removeprefix("/api/changes/"), principal, origin, body))
+                        return
 
                     # --- 2b. Passkey UV Step-Up ---
                     if parsed.path == "/api/passkeys/stepup/begin":

@@ -20,7 +20,7 @@ from .bounds import (
     HARD_MIN_IDLE_TIMEOUT_S,
 )
 from .canonical import b64url_encode, canonical_bytes, sha256_bytes, sha256_hex
-from .tiers import tier_satisfies
+from .tiers import APPROVER_TIER_ORDER, tier_satisfies
 from .trust import HumanCredentialTrust, TrustBundle
 
 try:
@@ -43,7 +43,7 @@ DOM_GK_APPROVAL_V1 = b"hitl.gatekeeper_approval.v1\x00"
 
 
 def generate_ed25519_keypair(priv_path: Path, pub_path: Path) -> Tuple[Ed25519PrivateKey, Ed25519PublicKey]:
-    """Generate Ed25519 keypair atomically with 0400 private key permissions."""
+    """Create a fresh keypair exclusively. Never replace an existing identity."""
     priv = Ed25519PrivateKey.generate()
     pub = priv.public_key()
     priv_pem = priv.private_bytes(
@@ -57,19 +57,14 @@ def generate_ed25519_keypair(priv_path: Path, pub_path: Path) -> Tuple[Ed25519Pr
     )
     priv_path.parent.mkdir(parents=True, exist_ok=True)
     pub_path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        fd = os.open(str(priv_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
-        try:
-            os.write(fd, priv_pem)
-        finally:
-            os.close(fd)
-    except FileExistsError:
-        priv_path.write_bytes(priv_pem)
-        try:
-            os.chmod(priv_path, 0o400)
-        except OSError:
-            pass
-    pub_path.write_bytes(pub_pem)
+    pub_path.parent.mkdir(parents=True, exist_ok=True)
+    if pub_path.exists() or priv_path.resolve() == pub_path.resolve():
+        raise FileExistsError(pub_path)
+    fd = os.open(str(priv_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
+    with os.fdopen(fd, "wb") as out:
+        out.write(priv_pem)
+    with pub_path.open("xb") as out:
+        out.write(pub_pem)
     return priv, pub
 
 
@@ -503,7 +498,14 @@ def verify_settings_update(
 
 
 def verify_evidence_bundle(bundle: Mapping[str, Any], trust: TrustBundle) -> Tuple[bool, List[str]]:
-    """Offline auditor for exported .hitl.json evidence bundles (used by `hitl verify`)."""
+    """Validate the v2 export and reject incomplete or malformed evidence."""
+    try:
+        return _verify_bundle(bundle, trust)
+    except (AttributeError, KeyError, ValueError, TypeError, IndexError, OverflowError):
+        return False, ["Malformed evidence"]
+
+
+def _verify_bundle(bundle, trust):
     errors: List[str] = []
     if not isinstance(bundle, Mapping):
         return False, ["Bundle is not a JSON object"]
@@ -513,10 +515,26 @@ def verify_evidence_bundle(bundle: Mapping[str, Any], trust: TrustBundle) -> Tup
     grants = bundle.get("grants", [])
     attestations = bundle.get("attestations", [])
 
+    session = bundle.get("session")
+    if (bundle.get("format") != "hitl.evidence.v2" or not cs_id or not isinstance(session, dict)
+            or session.get("cs_id") != cs_id or session.get("realm") != trust.realm
+            or not isinstance(events, list) or not isinstance(grants, list) or not isinstance(attestations, list)
+            or not any(e["cs_id"] == cs_id and e["event_type"] == "PROPOSED" for e in events)):
+        return False, ["Missing session or ledger history"]
+    import json
+    expected_grants = [json.loads(e["detail_json"])["grant_digest"] for e in events
+                       if e["cs_id"] == cs_id and e["event_type"] in {"APPROVED", "DELTA_APPROVED"}]
+    if expected_grants != [g["claims"]["grant_digest"] for g in grants]:
+        errors.append("Grant history does not match the event log")
+    attempts = {a["attempt_id"]: a for a in session["attempts"] if a["status"] in
+                {"SUCCEEDED", "FAILED", "DRIFT_REJECTED", "OUTCOME_UNKNOWN"}}
+    if (len(attestations) != len(attempts)
+            or set(attempts) != {a["payload"]["attempt_id"] for a in attestations}):
+        errors.append("Missing or unexpected attempt evidence")
     # 1. Verify hash chain across audit events
     prev_hash = "0" * 64
     for i, ev in enumerate(events):
-        if str(ev.get("prev_hash", "")) != prev_hash:
+        if ev["seq"] != i + 1 or str(ev.get("prev_hash", "")) != prev_hash:
             errors.append(f"event[{i}] prev_hash broken")
             break
         body = {k: v for k, v in ev.items() if k not in ("event_hash", "seq")}
@@ -534,6 +552,14 @@ def verify_evidence_bundle(bundle: Mapping[str, Any], trust: TrustBundle) -> Tup
             errors.append("grant has empty steps")
             continue
         check_step = int(claims.get("frozen_prefix_len", 0)) + 1
+        if not 1 <= check_step <= len(steps):
+            errors.append("Invalid grant prefix")
+            continue
+        for step in steps:
+            actual = compute_step_digest(domain=step["domain"], tool=step["tool"], normalized_params=step["params"],
+                resolution_digest=sha256_hex(canonical_bytes(step["resolution"])), min_tier=step["min_tier"])
+            if actual != step["step_digest"]:
+                errors.append("Step evidence does not match its digest")
         if check_step <= len(steps):
             ok_g, g_code, _ = verify_approval_grant(
                 g,
@@ -541,7 +567,7 @@ def verify_evidence_bundle(bundle: Mapping[str, Any], trust: TrustBundle) -> Tup
                 expected_cs_id=cs_id,
                 expected_step=check_step,
                 expected_step_digest=str(steps[check_step - 1]["step_digest"]),
-                required_min_tier=str(steps[check_step - 1].get("min_tier", "H1")),
+                required_min_tier=max((s["min_tier"] for s in steps[check_step - 1:]), key=APPROVER_TIER_ORDER.__getitem__),
                 now=int(claims.get("issued_at", 0)),
             )
             if not ok_g:
@@ -550,6 +576,11 @@ def verify_evidence_bundle(bundle: Mapping[str, Any], trust: TrustBundle) -> Tup
     # 3. Verify every worker completion attestation signature
     for a in attestations:
         payload = a.get("payload", {}) if isinstance(a, Mapping) else {}
+        event = attempts.get(payload["attempt_id"], {})
+        status = {"precondition_drift": "DRIFT_REJECTED"}.get(payload["outcome"], payload["outcome"].upper())
+        if (payload.get("cs_id") != cs_id or event.get("status") != status
+                or any(event.get(k) != payload[k] for k in ("domain", "epoch", "step"))):
+            errors.append("Attestation does not match the session attempt")
         dom = str(payload.get("domain", ""))
         pub = trust.worker_attest_pubkeys.get(dom)
         if pub is None:

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Ordered session pilot
+- Add an optional Linux MCP gateway, worker service, ledger and integrated passkey review. See the [pilot runbook](docs/SESSION_PILOT.md) and [MVP review](docs/MVP_REVIEW.md) before rollout.
+- Require an explicit reviewer in trust exports and signed ID tokens with a configured provider algorithm. Rebuild existing trust snapshots before enabling the new services.
+- Show all 100 recent audit events and keep incomplete worker outcomes separate from completed operations.
+
 ### Operational changes
 - Resolve exact approval links, separate session links, group decisions by viewer eligibility and load versioned details on selection.
 - Distinguish execution, reporting and readback. Broker callers that tracked reporting with `ok` must migrate to `reported`.

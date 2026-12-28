@@ -1,0 +1,17 @@
+{
+  "domain": "fleet",
+  "tools": [
+    {
+      "tool": "promote_build",
+      "downstream_tool": "promote_test_build",
+      "action_class": "D",
+      "min_tier": "H1",
+      "required_args": ["service", "build"],
+      "allowed_args": ["service", "build"],
+      "arg_patterns": {"service": "api|web", "build": "[0-9]{1,8}"},
+      "target_key_template": "test/{service}",
+      "display_template": "Promote build {build} of {service} to the test environment",
+      "undo_hint": "Propose a separate change for the previous build."
+    }
+  ]
+}

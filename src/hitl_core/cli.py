@@ -9,14 +9,16 @@ from pathlib import Path
 from typing import Dict
 
 from .crypto import verify_evidence_bundle
-from .trust import export_trust_json_from_credentials_db, load_trust_bundle
+from .trust import export_trust_json_from_credentials_db, load_trust_bundle, parse_trust_bundle
 
 
 def _cmd_verify(args: argparse.Namespace) -> int:
     trust = load_trust_bundle(args.trust)
     bundle = json.loads(Path(args.bundle).read_text(encoding="utf-8"))
+    if isinstance(bundle, dict) and "bundle" in bundle:
+        bundle = bundle["bundle"]
     ok, errors = verify_evidence_bundle(bundle, trust)
-    out = {"ok": ok, "cs_id": bundle.get("cs_id"), "errors": errors}
+    out = {"ok": ok, "cs_id": bundle.get("cs_id") if isinstance(bundle, dict) else None, "errors": errors}
     print(json.dumps(out, indent=2))
     return 0 if ok else 1
 
@@ -39,6 +41,7 @@ def _cmd_export_trust(args: argparse.Namespace) -> int:
         worker_pub_paths=worker_pubs,
         owner=args.owner,
     )
+    parse_trust_bundle(doc)
     rendered = json.dumps(doc, indent=2) + "\n"
     if args.output:
         Path(args.output).parent.mkdir(parents=True, exist_ok=True)
@@ -61,7 +64,7 @@ def main(argv: list[str] | None = None) -> int:
     pe.add_argument("--credentials-db", required=True)
     pe.add_argument("--realm", default="primary")
     pe.add_argument("--rp-id", default="approve.example.com")
-    pe.add_argument("--owner", default="admin")
+    pe.add_argument("--owner", required=True, help="Export active credentials of this reviewer only")
     pe.add_argument("--portal-pub", default="")
     pe.add_argument("--ledger-pub", default="")
     pe.add_argument("--worker-pub", action="append", help="Repeatable domain=path")

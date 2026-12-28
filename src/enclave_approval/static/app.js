@@ -281,7 +281,7 @@ function resolveIntent(all) {
   const id = intent.get("plan");
   if (intent.has("cs")) {
     const session = intent.get("cs");
-    return {error: "Ordered change sessions require the separate session portal. " +
+    return {error: "This session link is unavailable here. " +
       (/^cs_[a-f0-9]{6,32}$/.test(session) ? "Session " + session : "Invalid session link.")};
   }
   if (!/^pln_[a-f0-9]{16}$/.test(id) || [...intent.keys()].some(k =>
@@ -298,7 +298,7 @@ function resolveIntent(all) {
 }
 
 const titles = {
-  queue: "Approvals", activity: "Activity", enclaves: "Enclaves",
+  queue: "Approvals", changes: "Change sessions", activity: "Activity", enclaves: "Enclaves",
   audit: "Audit log", passkeys: "Passkeys", settings: "Settings",
 };
 const icons = {
@@ -794,27 +794,7 @@ function renderAudit() {
   redraw($("events"), () => {
     const list = $("events");
     list.replaceChildren();
-    const index = rows.findIndex(p => planKey(p) === STATE.selected);
-    if (index >= 0) offset = Math.floor(index / pageSize) * pageSize;
-    if (offset >= rows.length) offset = 0;
-    if (rows.length > pageSize) {
-      const bar = node("div", "row");
-      const move = direction => {
-        if (STATE.busy) return;
-        offset += pageSize * direction;
-        STATE.selected = null;
-        list.scrollTop = 0;
-        renderInbox();
-      };
-      const prev = el("button", {onClick: () => move(-1)}, "Previous");
-      const next = el("button", {onClick: () => move(1)}, "Next");
-      prev.disabled = !offset;
-      next.disabled = offset + pageSize >= rows.length;
-      bar.append(prev, (offset + 1) + "–" + Math.min(offset + pageSize, rows.length) + " of " + rows.length, next);
-      list.append(bar);
-      rows = rows.slice(offset, offset + pageSize);
-    }
-    if (!rows.length && !intent) list.append(node("p", "empty", events ? "No matching events." : "Events unavailable."));
+    if (!rows.length) list.append(node("p", "empty", events ? "No matching events." : "Events unavailable."));
     for (const ev of rows) {
       const item = disclosure(ev.enclave_id + "/" + ev.event_id,
         [human(ev.event_type), ev.enclave_id, ev.principal_id].filter(Boolean).join(" · "), facts([
@@ -848,9 +828,141 @@ function renderEnclaves() {
   }
 }
 
+function changeLink() {
+  if (!intent?.has("cs") || [...intent].length !== 1) return "";
+  const id = intent.get("cs");
+  return /^cs_[a-f0-9]{16}$/.test(id) ? id : "";
+}
+
+function renderChanges() {
+  const root = $("changes");
+  const data = STATE.changes;
+  if (!data) {
+    root.replaceChildren(node("p", "message warning", "Session unavailable. Refresh to check the ledger."));
+    return;
+  }
+  if (data.sessions) {
+    root.replaceChildren(node("p", "muted", "Up to 200 pending reviews and the 30 most recently updated sessions."));
+    const list = node("div", "panel session-list");
+    for (const s of data.sessions) {
+      const item = el("button", {className: "request", onClick: () => {
+        if (!STATE.busy) location.assign("/?cs=" + encodeURIComponent(s.cs_id));
+      }});
+      item.append(node("span", "subject", s.title), node("span", "stage", human(s.state)),
+        node("span", "meta origin", s.principal_id + " · " + s.cs_id + " · Revision " + s.epoch));
+      list.append(item);
+    }
+    if (!data.sessions.length) list.append(node("p", "empty", "No change sessions yet."));
+    root.append(list);
+    return;
+  }
+  const s = data.session;
+  if (!s || changeLink() !== s.cs_id) {
+    root.replaceChildren(node("p", "message warning", "The linked session is unavailable."));
+    return;
+  }
+  const previous = root.dataset.revision === s.cs_id + "/" + s.epoch
+    ? Object.fromEntries([...root.querySelectorAll("input, select")].map(input => [input.name, input.value])) : {};
+  root.dataset.revision = s.cs_id + "/" + s.epoch;
+  const overview = node("div", "panel pad");
+  const pendingReview = ["PENDING_APPROVAL", "AMENDMENT_PENDING"].includes(s.state);
+  overview.append(node("p", "stage", human(s.state) + " · Revision " + s.epoch),
+    el("h2", null, s.title), node("p", "muted", s.rationale),
+    facts([["Requested by", s.principal_id], ["Session", s.cs_id], ["Completed", s.completed_steps + " of " + s.steps.length],
+      [pendingReview ? "Decide by" : "Session ends", fmtTime(pendingReview ? s.approval_deadline : s.session_not_after)],
+      ["Amendment", s.amendment_reason, true], ["Outcome", human(s.state_cause)],
+      ["Denial", human(s.operator_denial?.reason_code)], ["Next action", human(s.next_action)]]));
+  root.replaceChildren(overview);
+  const layout = node("div", "session-layout");
+  const steps = node("div", "panel pad");
+  steps.append(el("h2", null, "Ordered operations"));
+  for (const item of s.steps) {
+    const part = node("article", "change-step");
+    const done = item.step <= s.completed_steps;
+    part.append(node("div", done ? "ok" : "stage", "Step " + item.step + " · " +
+      (done ? "Completed" : item.min_tier) + " · " + item.domain + " / " + item.tool),
+      el("h3", null, item.display), node("p", "muted", "Target · " + item.target_key),
+      el("pre", null, JSON.stringify(item.params, null, 2)));
+    const facts = item.resolution?.payload?.facts;
+    if (facts?.endpoint) part.append(node("p", "muted", "Destination · " + facts.endpoint + " · " + facts.downstream_tool));
+    if (facts?.undo_hint) part.append(node("p", "muted", "Recovery · " + facts.undo_hint));
+    part.append(disclosure(s.cs_id + item.step, "Worker resolution and digest",
+      el("pre", null, JSON.stringify({resolution: item.resolution, step_digest: item.step_digest}, null, 2))));
+    steps.append(part);
+  }
+  for (const a of s.attempts || []) steps.append(node("p", "hint", "Step " + a.step + " · " + human(a.status) + " · " + a.attempt_id));
+  const controls = node("div", "panel pad session-controls");
+  layout.append(steps, controls);
+  root.append(layout);
+  const identity = {cs_id: s.cs_id, epoch: s.epoch, bundle_digest: s.bundle_digest};
+  const post = (name, body = {}) => api("POST", "/api/changes/" + name, {...identity, ...body});
+  const ref = s.cs_id + " · Revision " + s.epoch;
+  const termLabels = {granted_session_ttl_s: "Session length (seconds)", granted_idle_timeout_s: "Idle limit (seconds)",
+    granted_max_amendments: "Maximum amendments", granted_idle_renewals_per_gap: "Idle renewals per gap"};
+  controls.append(el("h2", null, pendingReview ? "Review limits" : "Session limits"));
+  if (pendingReview) {
+    const fields = {};
+    const eligible = s.can_approve && s.approval_deadline > Date.now() / 1000;
+    for (const [name, title] of Object.entries(termLabels)) {
+      const input = el("input", {type: "number", name, min: 0, step: 1, required: ""});
+      input.value = previous[name] ?? s.granted_terms?.[name] ?? s.prefilled_terms[name];
+      input.disabled = !eligible;
+      fields[name] = input;
+      const label = el("label", null, title);
+      label.append(input);
+      controls.append(label);
+    }
+    if (eligible) {
+      controls.append(node("p", "hint", "Approval allows the agent to run the remaining steps in order. No step runs on approval."));
+      controls.append(action("Approve with passkey", ref, async () => {
+        const terms = {};
+        for (const [name, input] of Object.entries(fields)) {
+          if (!input.reportValidity()) return;
+          terms[name] = input.valueAsNumber;
+        }
+        const begin = await post("begin", {terms});
+        const cred = await navigator.credentials.get({publicKey: decodePublicKeyOptions(begin.options)});
+        await post("finish", {assertion: serializeAssertion(cred)});
+        setBanner("Approved " + ref, "ok");
+      }, "primary with-icon"));
+    } else controls.append(node("p", "warning", "Approval requires a current request, verified steps and an eligible independent passkey."));
+    const choices = el("select", {name: "denial"});
+    for (const code of ["not_now", "wrong_target", "wrong_order", "too_broad", "use_lab_first", "unsafe"])
+      choices.append(new Option(human(code), code));
+    choices.value = previous.denial || "not_now";
+    const label = el("label", null, "Reason for denial");
+    label.append(choices);
+    controls.append(label, action("Deny session", "deny" + ref, async () => {
+      if (await confirmAction("Deny session", ref + " · " + human(choices.value))) {
+        await post("deny", {reason_code: choices.value});
+        setBanner("Denied " + ref, "ok");
+      }
+    }, "danger"));
+  } else {
+    controls.append(facts(Object.entries(termLabels).map(([key, label]) => [label, s.granted_terms?.[key]])));
+    if (["ACTIVE", "STEP_RUNNING", "HALTED", "CANCEL_REQUIRED"].includes(s.state)) {
+      controls.append(action("Revoke remaining steps", "revoke" + ref, async () => {
+        if (await confirmAction("Revoke remaining steps", ref + ". A started operation may still finish.")) {
+          await post("revoke");
+          setBanner("Revoked " + ref, "ok");
+        }
+      }, "danger"));
+    }
+  }
+  controls.append(disclosure(ref, "Session digest", el("pre", null, s.bundle_digest)));
+  if (s.can_export) controls.append(action("Export ledger evidence", "export" + ref, async () => {
+    if (!await confirmAction("Export ledger evidence", "Includes event history for every session on this ledger.")) return;
+    const result = await post("export");
+    const url = URL.createObjectURL(new Blob([JSON.stringify(result.bundle)], {type: "application/json"}));
+    el("a", {href: url, download: s.cs_id + ".hitl.json"}).click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }));
+}
+
 function display() {
   if (intent && ["queue", "activity"].includes(STATE.page)) STATE.page = "queue";
   const me = STATE.me;
+  $("changes-link").hidden = !me.session_review;
   $("estate-link").hidden = !me.is_estate_tracker;
   $("audit-source").hidden = !me.is_estate_tracker;
   $("page-title").textContent = titles[STATE.page];
@@ -864,6 +976,7 @@ function display() {
   $("workspace").hidden = !["queue", "activity"].includes(STATE.page);
   renderInbox();
   renderCredentials();
+  if (STATE.page === "changes") renderChanges();
   if (STATE.page === "enclaves") renderEnclaves();
   if (STATE.page === "audit") renderAudit();
   if (STATE.page === "settings") {
@@ -878,6 +991,8 @@ function display() {
 
 function resetSession() {
   selectionRevision++;
+  STATE.changes = null;
+  $("changes").replaceChildren();
   offset = 0;
   $("link-status").hidden = true;
   Object.assign(STATE, {me: null, selected: null, plans: [], audit: [], tracker: null, page: "queue", group: "review", ready: false});
@@ -928,17 +1043,23 @@ async function refreshAll(afterOperation = false) {
     $("login-card").hidden = true;
     $("account").hidden = false;
     $("user-badge").textContent = me.principal_id + " · " + me.auth_method;
+    if (changeLink() && me.session_review) STATE.page = "changes";
+    if (STATE.page === "changes" && !me.session_review) STATE.page = "queue";
     const needAudit = STATE.page === "audit";
-    const [plans, tracker, audit] = await Promise.all([
+    const needChanges = STATE.page === "changes";
+    const [plans, tracker, audit, changes] = await Promise.all([
       api("GET", "/api/plans?view=summary"),
       me.is_estate_tracker && me.tracker_configured ? api("GET", needAudit ? "/api/tracker" : "/api/tracker?view=summary").catch(() => null) : null,
       needAudit ? api("GET", "/api/audit").catch(() => null) : null,
+      needChanges ? api("GET", "/api/changes" + (changeLink() ? "?cs=" + changeLink() : "")).catch(() => null) : null,
     ]);
     if (stale()) return;
     // Avoid replacing the DOM while someone reads or selects unchanged evidence.
     const changed = STATE.detailFailed || !STATE.ready || JSON.stringify(STATE.me) !== JSON.stringify(me)
       || JSON.stringify(STATE.plans) !== JSON.stringify(plans.plans)
       || JSON.stringify(STATE.tracker?.escalations) !== JSON.stringify(tracker?.escalations);
+    const changesUpdated = JSON.stringify(STATE.changes) !== JSON.stringify(changes);
+    STATE.changes = changes;
     STATE.me = me;
     STATE.detailFailed = false;
     STATE.plans = plans.plans;
@@ -948,7 +1069,7 @@ async function refreshAll(afterOperation = false) {
       ? (me.tracker_configured ? "Tracker unavailable. Only local requests are shown." : "No tracker database connected. Showing local requests.") : "";
     $("navigation").hidden = $("app-shell").hidden = false;
     $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
-    if (changed || !["queue", "activity"].includes(STATE.page)) display();
+    if (changed || changesUpdated || !["queue", "activity", "changes"].includes(STATE.page)) display();
     else if (STATE.page === "queue") updateDeadlines();
     STATE.ready = true;
   } catch (error) {
@@ -1008,7 +1129,7 @@ for (const btn of document.querySelectorAll("[data-page]")) {
     if (STATE.page === "queue") STATE.group = "review";
     display();
     $("page-title").focus();
-    if (STATE.page === "audit") refreshAll();
+    if (["audit", "changes"].includes(STATE.page)) refreshAll();
   };
 }
 for (const btn of document.querySelectorAll("[data-group]")) {
@@ -1028,6 +1149,11 @@ $("activity-query").oninput = $("activity-state").onchange = () => {
 $("audit-query").oninput = $("audit-source").onchange = renderAudit;
 narrow.addEventListener("change", () => { if (STATE.ready) renderInbox(); });
 refreshAll();
-setInterval(() => { if (STATE.ready && !STATE.busy && STATE.page === "queue") updateDeadlines(); }, 1000);
+setInterval(() => {
+  if (!STATE.ready || STATE.busy) return;
+  if (STATE.page === "queue") updateDeadlines();
+  if (STATE.page === "changes" && STATE.changes?.session?.approval_deadline <= Date.now() / 1000 &&
+      $("changes").querySelector("input:enabled")) renderChanges();
+}, 1000);
 setInterval(() => { if (STATE.ready && !STATE.refreshing && !document.hidden) refreshAll(); }, 15000);
 document.addEventListener("visibilitychange", () => { if (STATE.ready && !document.hidden) refreshAll(); });

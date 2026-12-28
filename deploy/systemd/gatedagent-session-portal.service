@@ -1,0 +1,31 @@
+[Unit]
+Description=GatedAgent pilot portal for a single host
+After=network-online.target gatedagent-ledger.service
+Wants=network-online.target
+
+[Service]
+User=broker-approval
+Group=gatedagent-ipc
+UMask=0077
+StateDirectory=gatedagent-review
+StateDirectoryMode=0700
+EnvironmentFile=/etc/gatedagent/review.env
+ExecStart=/opt/gatedagent/bin/gatedagent portal \
+  --policy /etc/gatedagent/policy.json --peer-kid primary-p1 \
+  --sqlite-db /var/lib/gatedagent-review/portal.db \
+  --bind 0.0.0.0 --port 443 \
+  --tls-cert /etc/gatedagent/keys/portal.crt --tls-key /etc/gatedagent/keys/portal.key \
+  --oidc-config /etc/gatedagent/oidc.json \
+  --bootstrap-token-file /var/lib/gatedagent-review/bootstrap.token \
+  --require-ntp-sync $SESSION_ARGS
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

@@ -36,6 +36,15 @@ const plans = [
 ];
 const events = [{...base, event_type: "PLAN_STAGED", event_id: "ev_1", seq: 1, chain_status: "OK",
   principal_id: "broker", occurred_at: now, event_hash: "e".repeat(64)}];
+const change = {
+  cs_id: "cs_1234567890abcdef", epoch: 1, state: "PENDING_APPROVAL", can_approve: true,
+  title: "Deploy API", rationale: "Release", principal_id: "build-agent", approval_deadline: now + 600,
+  completed_steps: 0, bundle_digest: "fixture",
+  steps: [{step: 1, min_tier: "H1", domain: "fleet", tool: "promote_build", display: "Promote build 1",
+    params: {build: 1}, target_key: "test/api"}],
+  prefilled_terms: {granted_session_ttl_s: 900, granted_idle_timeout_s: 300,
+    granted_idle_renewals_per_gap: 1, granted_max_amendments: 1},
+};
 const tracker = {
   heartbeats: [{enclave_id: "studio", status: "HEALTHY", last_seen_at: now, last_seq: 10, gap_detected: 0}],
   escalations: [remote, {...remote, plan_id: "pln_0000000000000005", delivery_status: "SUBMITTED", local_decision: "APPROVED_READY"}],
@@ -58,6 +67,7 @@ async function serve(route) {
   }
   if (request.method() === "POST") {
     posts.push([url.pathname, request.postDataJSON()]);
+    if (url.pathname === "/api/changes/finish") change.state = "ACTIVE";
     if (url.pathname === "/api/auth/logout") me.authenticated = false;
     if (url.pathname === "/api/auth/passkey/finish") me.authenticated = true;
     if (url.pathname === "/api/passkeys/register/finish") {
@@ -86,7 +96,7 @@ async function serve(route) {
     return route.fulfill({json: {plan, version: "fixture"}});
   }
   const summaries = rows => rows.map(({params_json, ...row}) => ({...row, version: "fixture", has_params: true}));
-  const data = {"/api/me": me, "/api/plans": {plans: summaries(plans)}, "/api/audit": {events},
+  const data = {"/api/me": me, "/api/changes": url.searchParams.has("cs") ? {session: change} : {sessions: [change]}, "/api/plans": {plans: summaries(plans)}, "/api/audit": {events},
     "/api/tracker": {...tracker, escalations: summaries(tracker.escalations)}}[url.pathname];
   return data ? route.fulfill({json: data}) : route.abort();
 }
@@ -335,6 +345,26 @@ async function verify(page) {
     assert.equal(await text("#review code"), selected);
     console.log(size, "requests, refresh + select + refresh (ms)", Date.now() - start);
   }
+  me.session_review = true;
+  plans.length = 1;
+  await size(320);
+  await page.goto(origin + "/?cs=" + change.cs_id);
+  await page.waitForSelector("#changes .primary");
+  assert.match(await text("#changes"), /Promote build 1/);
+  const limit = page.locator("#changes [name=granted_session_ttl_s]");
+  await limit.fill("600");
+  await refresh();
+  assert.equal(await limit.inputValue(), "600");
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.click("#changes .primary");
+  await page.waitForSelector("#changes .primary", {state: "detached"});
+  assert.deepEqual(posts.at(-2), ["/api/changes/begin", {cs_id: change.cs_id, epoch: 1,
+    bundle_digest: "fixture", terms: {...change.prefilled_terms, granted_session_ttl_s: 600}}]);
+  assert.equal(posts.at(-1)[0], "/api/changes/finish");
+  while (events.length < 100) events.push({...events[0], event_id: "ev_" + (events.length + 1)});
+  await nav("audit");
+  await page.selectOption("#audit-source", "local");
+  await page.waitForFunction(() => document.querySelectorAll("#events .event").length === 100);
   assert.deepEqual(errors, []);
 }
 
