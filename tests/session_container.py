@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import socket
+import ssl
 import subprocess
 import sys
 import time
@@ -13,7 +15,6 @@ import time
 def run():
     if not Path("/.dockerenv").exists() or os.environ.get("GATEDAGENT_DISPOSABLE_TEST") != "1":
         raise RuntimeError("Use the CI container recipe")
-    from hermes_oob_approvals.client import OOBApprovalClient
     from hitl_core.crypto import generate_ed25519_keypair
 
     home = Path("/tmp/session-test")
@@ -39,6 +40,11 @@ def run():
                     "-keyout", "gw/tls.key", "-out", "tls.crt"], check=True, stderr=subprocess.DEVNULL)
     shutil.chown("gw/tls.key", "broker-gw")
     os.environ["SSL_CERT_FILE"] = str(home / "tls.crt")
+    os.environ["no_proxy"] = "127.0.0.1"
+    # urllib creates its default client TLS context when the opener is built.
+    # Set the disposable test CA before importing the client.
+    from hermes_oob_approvals.client import OOBApprovalClient
+
     token = secrets.token_hex(32)
     gateway = json.loads((examples / "gateway.json").read_text())
     gateway.update(tls_cert="tls.crt", tls_key="gw/tls.key", workers={"fleet": "fleet/rpc"}, ledger_socket="ledger/rpc")
@@ -62,6 +68,18 @@ def run():
         ]:
             subprocess.run([*command, "--check"], check=True, **identity(role))
             children.append(subprocess.Popen(command, **identity(role)))
+        context = ssl.create_default_context(cafile="tls.crt")
+        for _ in range(50):
+            assert all(child.poll() is None for child in children)
+            try:
+                with socket.create_connection(("127.0.0.1", 8086), timeout=3) as conn:
+                    with context.wrap_socket(conn, server_hostname="127.0.0.1") as secure:
+                        assert secure.version() == "TLSv1.3"
+                        break
+            except ConnectionRefusedError:
+                time.sleep(0.1)
+        else:
+            raise RuntimeError("Gateway failed to start")
         client = OOBApprovalClient("https://127.0.0.1:8086", token, default_timeout=3)
         for _ in range(60):
             assert all(child.poll() is None for child in children)
