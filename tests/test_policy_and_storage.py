@@ -150,6 +150,30 @@ def test_storage_plan_lifecycle_clock_gate_and_denial_exemption(tmp_path: Path):
     assert denied["state"] == "DENIED"
 
 
+def test_local_maintenance_is_idempotent(tmp_path, capsys):
+    from enclave_approval.cli import main
+    policy = _sample_policy(enclave_id="primary", enclave_role="primary", owner="alice", secondary="")
+    manifest = tmp_path / "policy.json"
+    manifest.write_text(json.dumps(policy))
+    path = tmp_path / "portal.db"
+    store = SQLiteApprovalStore(path, validate_enclave_policy(policy), peer_kid="primary-p1")
+    ids = [store.stage_plan(action="vm_power", params={"vmid": vm}, registry_digest="a" * 64)["plan_id"]
+           for vm in range(101, 105)]
+    store.create_session(principal_id="alice", auth_method="oidc")
+    store._execute_batch([
+        ("UPDATE plans SET stage1_expires_at=1 WHERE plan_id=?", (ids[0],)),
+        ("UPDATE plans SET state='APPROVED_READY', ready_expires_at=1 WHERE plan_id=?", (ids[1],)),
+        ("UPDATE plans SET state='EXECUTING', ready_expires_at=1 WHERE plan_id=?", (ids[2],)),
+        ("UPDATE portal_sessions SET expires_at=1", ()),
+    ])
+    args = ["maintain", "--sqlite-db", str(path), "--policy", str(manifest), "--peer-kid", "primary-p1"]
+    for expected in [{"expired": 2, "pruned": 1}, {"expired": 0, "pruned": 0}]:
+        assert main(args) == 0
+        assert json.loads(capsys.readouterr().out) == expected
+        assert [store.get_plan(pid)["state"] for pid in ids] == [
+            "EXPIRED", "EXPIRED", "EXECUTING", "PENDING_PRIMARY"]
+
+
 def test_recovery_epoch_bump_fences_prior_plans(tmp_path: Path):
     pol = validate_enclave_policy(
         _sample_policy(enclave_id="primary", enclave_role="primary", fqdn="approve.example.com", owner="alice", secondary="")

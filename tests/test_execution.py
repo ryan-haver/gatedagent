@@ -59,6 +59,31 @@ def test_no_matching_result(monkeypatch, data, stream):
     assert not result["ok"] and result["state"] == "unknown"
 
 
+@pytest.mark.parametrize("tool,state", [("change_propose", "PENDING_APPROVAL"), ("change_amend", "DENIED"),
+                                        ("change_propose", "ACTIVE")])
+def test_client_waits_without_executing_ordered_steps(tool, state, monkeypatch):
+    client = OOBApprovalClient("https://example.com", "")
+    calls = []
+    def call(name, args, **kwargs):
+        calls.append(name)
+        if name == tool:
+            return {"ok": True, "plan_ready": True, "cs_id": "cs_0123456789abcdef"}
+        assert args == {"cs_id": "cs_0123456789abcdef", "timeout_seconds": 240}
+        return {"ok": True, "state": state}
+    monkeypatch.setattr(client, "call_tool", call)
+    assert client.stage_and_wait(tool, {}, timeout_seconds=300)["state"] == state
+    assert calls == [tool, "change_wait"]
+
+
+def test_ambiguous_error_is_not_a_known_failure(monkeypatch):
+    client = OOBApprovalClient("https://example.com", "")
+    for content, expected in [({"text": "interrupted"}, "outcome_unknown"), ({"ok": False}, "failed")]:
+        body = rpc({"isError": True, "structuredContent": content})
+        monkeypatch.setattr(_OPENER, "open", lambda *a, **k: reply(body))
+        assert classify_execution_outcome(client.call_tool("test")) == expected
+        client = OOBApprovalClient("https://example.com", "")
+
+
 class VIP:
     state = "APPROVED_READY"
     fail_claim = False

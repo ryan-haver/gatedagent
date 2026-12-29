@@ -50,6 +50,17 @@ For journal clients, migrate checks of the old reporting-only `ok` to `reported`
 
 Run `gatedagent-claim` with the original protected journal, VIP, TLS name and token file. Use `status` for inspection and `reconcile` to resolve outstanding reports. A confirmed `ABORTED_BEFORE_EXEC` requires checking all broker records and the original plan, then retiring the original before proposing a new ID for fresh approval. Never re-execute an ambiguous or started attempt. Follow the [ordered worker recovery procedure](SESSION_PILOT.md#recovery). Ordered workers should first redeliver persisted completions, then submit an independently observed result through `deliver_reconciliation`.
 
+## Standalone housekeeping
+
+On a standalone SQLite portal without hub sync, run this foreground command from the portal account during routine maintenance. Use the same policy, peer, time checks and existing database as the running portal. Hub sync already performs this work for connected deployments.
+
+```sh
+gatedagent maintain --policy /etc/gatedagent/policy.json --peer-kid primary-p1 \
+  --sqlite-db /var/lib/gatedagent-review/portal.db --require-ntp-sync
+```
+
+The command reports the number of expired pending and ready plans and pruned ephemeral sign-in records. It leaves executing work untouched. A second pass should report zeros when no further deadlines have passed. The command installs no scheduled service.
+
 ## Release evidence
 
 Record the exact Git commit, environment, versions, owner, timestamps, outcome and redacted artifacts for each check. Require the Python, browser, deployment, Windows and image jobs before merge. Configure required checks in repository settings. Track these additional supervised tests separately.

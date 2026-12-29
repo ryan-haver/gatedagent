@@ -284,21 +284,6 @@ class WorkerVerifier:
         finally:
             con.close()
 
-    def _burn_nonce(self, nonce: str, cs_id: str, step: int, attempt_id: str, now: int) -> bool:
-        con = self._connect()
-        try:
-            con.execute("DELETE FROM consumed_step_nonces WHERE consumed_at < ?", (now - 1209600,))
-            try:
-                con.execute(
-                    "INSERT INTO consumed_step_nonces (nonce, cs_id, step, attempt_id, consumed_at) VALUES (?, ?, ?, ?, ?)",
-                    (nonce, cs_id, int(step), attempt_id, now),
-                )
-                return True
-            except sqlite3.IntegrityError:
-                return False
-        finally:
-            con.close()
-
     # === Durable completion delivery ===
     #
     # Every row of ``pending_completions`` is one attempt's record for the ledger. Each change to a
@@ -325,12 +310,25 @@ class WorkerVerifier:
         return con.execute("SELECT * FROM pending_completions WHERE attempt_id=?", (attempt_id,)).fetchone()
 
     def _insert_row(self, *, attempt_id: str, cs_id: str, step: int, method: str, request: Mapping[str, Any], kind: str,
-                    marker: str = "", deliver_after: int = 0, exec_token: str = "") -> Optional[int]:
+                    marker: str = "", deliver_after: int = 0, exec_token: str = "", nonce: Optional[str] = None) -> Optional[int]:
         """Create the attempt's record; never replaces one. Returns its version, or None if one exists."""
         import json as _json
 
         con = self._connect()
         try:
+            self._txn(con)
+            if kind == KIND_PRE_START:
+                if not nonce:
+                    raise ValueError("Missing pre-start nonce")
+                now = int(self._clock())
+                con.execute("DELETE FROM consumed_step_nonces WHERE consumed_at < ?", (now - 1209600,))
+                consumed = con.execute(
+                    "INSERT INTO consumed_step_nonces (nonce, cs_id, step, attempt_id, consumed_at) "
+                    "VALUES (?, ?, ?, ?, ?) ON CONFLICT(nonce) DO NOTHING",
+                    (nonce, cs_id, int(step), attempt_id, now))
+                if not consumed.rowcount:
+                    con.rollback()
+                    return None
             cur = con.execute(
                 "INSERT INTO pending_completions (attempt_id, cs_id, step, method, request_json, created_at, last_error, deliver_after, "
                 "kind, version, claim_token, claim_until, exec_token) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, '', 0, ?) "
@@ -338,11 +336,15 @@ class WorkerVerifier:
                 (attempt_id, cs_id, int(step), method, _json.dumps(dict(request), sort_keys=True, default=str), int(self._clock()),
                  marker[:240], int(deliver_after), kind, exec_token),
             )
-            return 1 if cur.rowcount == 1 else None
+            if not cur.rowcount:
+                con.rollback()
+                return None
+            con.commit()
+            return 1
         finally:
             con.close()
 
-    def _record_pre_start(self, *, cs_id: str, epoch: int, step: int, attempt_id: str, step_digest: str, observed_target: str,
+    def _record_pre_start(self, *, cs_id: str, epoch: int, step: int, attempt_id: str, step_digest: str, observed_target: str, nonce: str,
                           lease_s: int, exec_token: str) -> Optional[int]:
         """Before ``mark_started``: what to tell the ledger if this worker dies, or loses the answer,
         between the remote STARTED commit and the execution intent.
@@ -356,19 +358,11 @@ class WorkerVerifier:
         att = self.sign_attestation(cs_id=cs_id, epoch=epoch, step=step, attempt_id=attempt_id, step_digest=step_digest,
                                     outcome="failed", observed_target=observed_target)
         return self._insert_row(attempt_id=attempt_id, cs_id=cs_id, step=step, method="complete_step", kind=KIND_PRE_START,
+                                nonce=nonce,
                                 marker=PRE_START_INTENT, deliver_after=int(self._clock()) + int(lease_s), exec_token=exec_token,
                                 request={"attempt_id": attempt_id, "outcome": "failed", "attestation": att,
                                          "result": {"ok": False, "state": "not_submitted", "code": "WORKER_INTERRUPTED_BEFORE_EXECUTION",
                                                     "next_action": "nothing was executed; propose the change again if still wanted"}})
-
-    def _drop_pre_start(self, attempt_id: str, version: int) -> None:
-        """The ledger answered ``mark_started`` with a refusal: the attempt never started."""
-        con = self._connect()
-        try:
-            con.execute("DELETE FROM pending_completions WHERE attempt_id=? AND version=? AND kind=? AND claim_token='' "
-                        "AND delivered_at IS NULL", (attempt_id, int(version), KIND_PRE_START))
-        finally:
-            con.close()
 
     def _release_pre_start(self, attempt_id: str, version: int) -> Optional[int]:
         """The answer to ``mark_started`` was lost and this worker will not execute: deliverable now."""
@@ -765,11 +759,8 @@ class WorkerVerifier:
                 out.update(completion_pending=True, completion_code=comp.get("code"))
             return out
 
-        # Check 6: Single-use deterministic nonce burn
+        # Check 6: Consume the nonce and persist its pre-start report in one transaction.
         nonce = compute_step_nonce(cs_id=cs_id, step=step, step_digest=recomputed_step_digest, epoch=epoch)
-        if not self._burn_nonce(nonce, cs_id, step, attempt_id, now):
-            return {"ok": False, "code": "WORKER_STEP_NONCE_REPLAY_BLOCKED"}
-
         # Check 7: Final atomic mark_started CAS right before external call. The pre-start record is
         # durable first: a death or a lost answer after the remote commit still leaves the ledger an
         # honest outcome (never executed) to settle the STARTED attempt with. Its version and this
@@ -780,22 +771,26 @@ class WorkerVerifier:
         lease_s = int(getattr(execute_fn, "execution_lease_s", DEFAULT_EXECUTION_LEASE_S))
         exec_token = _secrets.token_hex(16)
         pre_v = self._record_pre_start(cs_id=cs_id, epoch=epoch, step=int(step), attempt_id=attempt_id, step_digest=recomputed_step_digest,
-                                       observed_target=target_key, lease_s=lease_s, exec_token=exec_token)
+                                       observed_target=target_key, lease_s=lease_s, exec_token=exec_token, nonce=nonce)
         if pre_v is None:
             # This attempt already has a durable record here: never start it again.
-            return {"ok": False, "code": "WORKER_ATTEMPT_ALREADY_RECORDED", "attempt_id": attempt_id}
+            return {"ok": False, "code": "WORKER_STEP_NONCE_REPLAY_BLOCKED", "attempt_id": attempt_id}
         try:
             started = ledger_call("mark_started", {"attempt_id": attempt_id, "expected_fence_epoch": fence_epoch})
         except Exception as exc:  # socket gone or answer lost: the STARTED commit may or may not exist
             self._release_pre_start(attempt_id, pre_v)
-            comp = self.deliver_pending_completions(ledger_call, cs_id=cs_id)
+            comp = self._deliver_one(ledger_call, attempt_id)
             return {"ok": False, "code": f"LEDGER_START_UNCONFIRMED:{type(exc).__name__}", "attempt_id": attempt_id,
-                    "completion_pending": not comp.get("ok"),
-                    "next_action": "nothing was executed; change_reconcile_step records that if the start committed"}
+                    "completion_pending": not (comp.get("ok") or comp.get("already_settled")),
+                    "session": comp.get("session")}
         if not isinstance(started, Mapping) or not started.get("ok"):
             # The ledger answered: the attempt did not start (ABORTED or still RESERVED).
-            self._drop_pre_start(attempt_id, pre_v)
-            return dict(started) if isinstance(started, Mapping) else {"ok": False, "code": "LEDGER_START_REJECTED"}
+            self._release_pre_start(attempt_id, pre_v)
+            comp = self._deliver_one(ledger_call, attempt_id)
+            code = started.get("code") if isinstance(started, Mapping) else None
+            return {"ok": False, "code": code or "LEDGER_START_REJECTED", "attempt_id": attempt_id,
+                    "completion_pending": not (comp.get("ok") or comp.get("already_settled")),
+                    "session": comp.get("session")}
 
         # Re-check FREEZE immediately before external call
         if self.freeze_file.exists():

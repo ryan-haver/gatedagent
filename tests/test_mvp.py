@@ -141,6 +141,69 @@ def step(build):
     return {"domain": "fleet", "tool": "promote_build", "params": {"build": build, "service": "api"}}
 
 
+@pytest.mark.parametrize("interruption", ["before", "after", "rejected"])
+def test_interrupted_start_never_runs(pilot, monkeypatch, interruption):
+    agent, read, approve, _, proxy, calls, _, _ = pilot
+    cs = agent("propose", title="Start", rationale="Check", steps=[step(1)])["cs_id"]
+    approve(read(cs))
+    execute = proxy.execute_session_step
+
+    def interrupted(**kwargs):
+        rpc = kwargs.pop("ledger_call")
+        def fail(method, params):
+            if method == "mark_started":
+                if interruption == "rejected":
+                    return {"ok": False, "code": "UNAVAILABLE"}
+                if interruption == "after":
+                    assert rpc(method, params)["ok"]
+                raise TimeoutError()
+            if method == "complete_step":
+                raise ConnectionError()
+            return rpc(method, params)
+        return execute(ledger_call=fail, **kwargs)
+
+    monkeypatch.setattr(proxy, "execute_session_step", interrupted)
+    result = agent("run_step", cs_id=cs, step=1)
+    assert result["completion_pending"] and result["next_action"] == "reconcile_step"
+    for _ in range(2):
+        report = agent("reconcile_step", cs_id=cs, step=1)
+        assert not report["ok"] and report["code"] == "STEP_FAILED", report
+        assert report["state"] == "HALTED" and report["next_action"] == "amend_or_cancel"
+    assert len(read(cs)["attempts"]) == 1 and not calls
+    assert not proxy.verifier.pending_completions(cs)
+
+
+def test_reconcile_late_completion(pilot, monkeypatch):
+    agent, read, approve, decide, proxy, calls, _, _ = pilot
+    cs = agent("propose", title="Revoke", rationale="Check", steps=[step(1)])["cs_id"]
+    approve(read(cs))
+    def late(*args):
+        calls.append(1)
+        decide("revoke", read(cs))
+        return {"ok": True, "state": "reconciled"}
+    monkeypatch.setattr(proxy, "_call_downstream_mcp", late)
+    agent("run_step", cs_id=cs, step=1)
+    report = agent("reconcile_step", cs_id=cs, step=1)
+    assert report["after_revoke"] and report["state"] == "REVOKED"
+    assert report["outcome"] == "succeeded" and calls == [1]
+
+
+def test_reconciliation_waits_for_delivery(pilot, monkeypatch):
+    agent, read, approve, _, proxy, calls, _, _ = pilot
+    cs = agent("propose", title="Delivery", rationale="Check", steps=[step(1)])["cs_id"]
+    approve(read(cs))
+    with monkeypatch.context() as patch:
+        patch.setattr(proxy.verifier, "_deliver_one", lambda *a: {"ok": False})
+        result = agent("run_step", cs_id=cs, step=1)
+        assert result["completion_pending"]
+        for bucket, code in [("pending", "LEDGER_COMPLETION_PENDING"), ("deferred", "DELIVERY_DEFERRED")]:
+            delivery = {bucket: [{"attempt_id": result["attempt_id"]}]}
+            patch.setattr(proxy.verifier, "deliver_pending_completions", lambda *a, **kw: delivery)
+            report = agent("reconcile_step", cs_id=cs, step=1)
+            assert report["code"] == code and report["next_action"] == "reconcile_step"
+    assert agent("reconcile_step", cs_id=cs, step=1)["ok"] and len(calls) == 1
+
+
 def test_full_ordered_release_and_export(pilot, tmp_path, monkeypatch):
     agent, read, approve, decide, proxy, calls, trust_path, get = pilot
     assert agent("catalog")["tools"][0]["tool"] == "promote_build"
@@ -247,6 +310,7 @@ def test_cli_readback_after_uncertain_submission(pilot, tmp_path, monkeypatch):
     approve(read(cs))
     reply = agent("run_step", cs_id=cs, step=1)
     assert reply["outcome"] == "outcome_unknown"
+    assert agent("status", cs_id=cs)["next_action"] == "reconcile_step"
     assert agent("reconcile_step", cs_id=cs, step=1)["code"] == "READBACK_REQUIRED"
     row = read(cs)
     assert row["state"] == "HALTED"

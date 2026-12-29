@@ -423,6 +423,8 @@ class LedgerStore:
         if st == SessionState.STEP_RUNNING.value:
             return NextAction.SESSION_STATUS.value
         if st == SessionState.HALTED.value:
+            if row["state_cause"] == "outcome_unknown":
+                return NextAction.RECONCILE_STEP.value
             return NextAction.AMEND_OR_CANCEL.value
         if st == SessionState.CANCEL_REQUIRED.value:
             return NextAction.CANCEL_SESSION.value
@@ -437,7 +439,7 @@ class LedgerStore:
             dict(a)
             for a in con.execute(
                 "SELECT attempt_id, epoch, step, domain, tool, status, after_revoke, result_json, created_at, started_at, finished_at "
-                "FROM step_attempts WHERE cs_id=? ORDER BY created_at ASC",
+                "FROM step_attempts WHERE cs_id=? ORDER BY created_at ASC, rowid ASC",
                 (cs_id,),
             ).fetchall()
         ]
@@ -1553,9 +1555,11 @@ class LedgerStore:
                     con.execute("ROLLBACK")
                     return {"ok": False, "code": f"ATTEMPT_ALREADY_SETTLED:{att['status']}"}
                 cs_id = str(att["cs_id"])
+                interrupted = (outcome == "failed" and result.get("state") == "not_submitted"
+                               and result.get("code") == "WORKER_INTERRUPTED_BEFORE_EXECUTION")
                 if (any(a_payload.get(k) != att[k] for k in ("cs_id", "step", "attempt_id", "step_digest", "domain", "epoch"))
                         or a_payload.get("outcome") != outcome
-                        or (att["status"] == "RESERVED" and outcome != "precondition_drift")):
+                        or (att["status"] == "RESERVED" and outcome != "precondition_drift" and not interrupted)):
                     con.execute("ROLLBACK")
                     return {"ok": False, "code": "ATTESTATION_MISMATCH"}
 

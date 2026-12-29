@@ -48,6 +48,7 @@ class NextAction(str, Enum):
     RUN_STEP = "run_step"
     VERIFY_THEN_RUN_STEP = "verify_then_run_step"
     AMEND_OR_CANCEL = "amend_or_cancel"
+    RECONCILE_STEP = "reconcile_step"
     CANCEL_SESSION = "cancel_session"
     SESSION_STATUS = "session_status"
     PROPOSE_CHANGE = "propose_change"

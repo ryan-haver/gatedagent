@@ -45,15 +45,26 @@ async function api(method, path, body) {
   const opts = {
     method,
     credentials: "same-origin",
-    signal: method === "GET" ? AbortSignal.timeout(20000) : undefined,
+    signal: AbortSignal.timeout(20000),
     headers: { Accept: "application/json" },
   };
   if (body !== undefined) {
     opts.headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(body);
   }
-  const resp = await fetch(path, opts);
-  const data = await resp.json().catch(() => ({ ok: false, error_code: "HTTP_" + resp.status }));
+  let resp, data;
+  try {
+    resp = await fetch(path, opts);
+    data = await resp.json();
+    if (!data || typeof data !== "object" || Array.isArray(data) || resp.status >= 500 ||
+        (method === "POST" && resp.ok && !Object.keys(data).length)) {
+      throw new Error("Invalid response");
+    }
+  } catch (error) {
+    if (method !== "POST") throw error;
+    STATE.unconfirmed = true;
+    throw new Error("The server did not confirm the result.");
+  }
   if (!resp.ok || data.ok === false) {
     throw new Error(data.error_code || data.detail || ("HTTP_" + resp.status));
   }
@@ -393,6 +404,7 @@ function confirmAction(label, message) {
 async function run(operation) {
   if (STATE.busy) return;
   STATE.busy = true;
+  STATE.unconfirmed = false;
   STATE.revision++;
   $("main").setAttribute("aria-busy", "true");
   try {
@@ -405,6 +417,9 @@ async function run(operation) {
       await refreshAll(true);
     } finally {
       STATE.busy = false;
+      if (STATE.unconfirmed) {
+        setBanner("Result unconfirmed. Check the latest status before taking another action. No request was repeated.", "err");
+      }
       $("main").removeAttribute("aria-busy");
     }
   }
@@ -870,6 +885,8 @@ function renderChanges() {
     el("h2", null, s.title), node("p", "muted", s.rationale),
     facts([["Requested by", s.principal_id], ["Session", s.cs_id], ["Completed", s.completed_steps + " of " + s.steps.length],
       [pendingReview ? "Decide by" : "Session ends", fmtTime(pendingReview ? s.approval_deadline : s.session_not_after)],
+      ["Idle deadline", ["ACTIVE", "HALTED"].includes(s.state) && s.idle_deadline ? fmtTime(s.idle_deadline) : null],
+      ["Cancel by", s.state === "CANCEL_REQUIRED" && s.lock_deadline ? fmtTime(s.lock_deadline) : null],
       ["Amendment", s.amendment_reason, true], ["Outcome", human(s.state_cause)],
       ["Denial", human(s.operator_denial?.reason_code)], ["Next action", human(s.next_action)]]));
   root.replaceChildren(overview);
@@ -1075,7 +1092,7 @@ async function refreshAll(afterOperation = false) {
   } catch (error) {
     if (stale()) return;
     resetSession();
-    setBanner("");
+    if (!STATE.unconfirmed) setBanner("");
     $("connection").textContent = "Could not refresh the portal. " + error.message;
     $("retry").hidden = false;
   } finally {

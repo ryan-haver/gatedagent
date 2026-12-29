@@ -207,6 +207,7 @@ For multi-step agent workflows (`change_propose` → human passkey tap → `chan
 - [Production HA deployment and acceptance guide](./docs/PRODUCTION_HA.md)
 - [AI Agent & MCP Integration Guide](./docs/AGENT_INTEGRATION.md)
 - [Test-only proposal role for any agent](./docs/TEST_PROPOSER.md)
+- [Release review and remediation evidence](./docs/RELEASE_REVIEW.md)
 - [Zero-CLI Passkey Onboarding & Recovery](./docs/ONBOARDING_AND_RECOVERY.md)
 - [Security Policy](./SECURITY.md) · [Contributing](./CONTRIBUTING.md) · [Changelog](./CHANGELOG.md)
 

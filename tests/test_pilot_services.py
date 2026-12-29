@@ -14,6 +14,26 @@ from hitl_gatekeeper.shadow import ShadowGatekeeperEvaluator
 from hitl_ledger.ipc import call_unix_rpc
 
 
+def test_pilot_units_and_examples_share_paths():
+    root = Path(__file__).resolve().parents[1]
+    units = root / "deploy/systemd"
+    ledger = (units / "gatedagent-ledger.service").read_text()
+    worker = (units / "gatedagent-worker@.service").read_text().replace("%i", "fleet")
+    portal = (units / "gatedagent-session-portal.service").read_text()
+    gateway_cfg = json.loads((root / "deploy/examples/gateway.json").read_text())
+    worker_cfg = json.loads((root / "deploy/examples/worker-fleet.json").read_text())
+    docs = (root / "docs/SESSION_PILOT.md").read_text(encoding="utf8")
+    env = dict(line.removeprefix("Environment=").split("=", 1)
+               for line in ledger.splitlines() if line.startswith("Environment="))
+    sock = env["HITL_LEDGER_SOCK"]
+    assert sock == worker_cfg["ledger_socket"] == gateway_cfg["ledger_socket"]
+    assert f"--session-socket {sock}" in docs and "$SESSION_ARGS" in portal
+    assert env["HITL_LEDGER_DB"] in docs and env["HITL_LEDGER_DB"] not in portal
+    assert worker_cfg["worker_socket"] == gateway_cfg["workers"]["fleet"]
+    assert "RuntimeDirectory=" + Path(worker_cfg["worker_socket"]).parent.name in worker
+    assert "StateDirectory=" + Path(worker_cfg["state_db"]).parent.name in worker
+
+
 def test_key_provisioning_preserves_identity(tmp_path):
     from hitl_core.crypto import generate_ed25519_keypair, load_ed25519_private
     key, public = tmp_path / "signing.key", tmp_path / "signing.pub"

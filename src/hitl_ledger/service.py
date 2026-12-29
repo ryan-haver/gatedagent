@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Network-less HITL Change-Session Ledger Daemon (runs strictly as UID broker-ledger).
 
-Listens ONLY on /run/gatedagent/ledger.sock with strict per-method SO_PEERCRED UID ACLs.
+Listens on the configured local socket with per-method SO_PEERCRED UID ACLs.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from pathlib import Path
 from typing import Any, Dict
@@ -185,6 +186,7 @@ def main() -> None:
     if priv.public_key() != trust.ledger_pubkeys.get("ledger-v1"):
         parser.error("Ledger identity does not match trust bundle")
     if args.check:
+        print(json.dumps({"identity_checked": True, "ledger_socket": SOCK_PATH, "database": DB_PATH}))
         return
     store = LedgerStore(DB_PATH, trust=trust, ledger_priv_key=priv, require_resolutions=True)
     handle = make_handler(store)

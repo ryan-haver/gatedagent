@@ -7,6 +7,7 @@ import argparse
 import concurrent.futures
 import json
 import os
+import sqlite3
 import sys
 import threading
 import time
@@ -252,6 +253,28 @@ def _cmd_portal(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_maintain(args: argparse.Namespace) -> int:
+    """Run a single local maintenance pass against an existing standalone portal."""
+    pol = _load_policy(Path(args.policy))
+    path = Path(args.sqlite_db).resolve(strict=True)
+    # Check the existing store before the writable constructor can initialize a new schema.
+    db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+    try:
+        if not db.execute("SELECT 1 FROM ledger_meta").fetchone():
+            raise ValueError("Expected an initialized approval database")
+        if db.execute("SELECT 1 FROM plans WHERE enclave_id <> ? LIMIT 1", (pol.enclave_id,)).fetchone():
+            raise ValueError("Wrong portal policy for this database")
+    finally:
+        db.close()
+    store = SQLiteApprovalStore(path, pol, peer_kid=args.peer_kid, require_ntp_sync=args.require_ntp_sync)
+    store._check_ntp_sync()
+    store._check_clock(store._read_meta(), store._now())
+    expired = store.expire_stale_plans()
+    pruned = store.prune_expired_ephemeral()
+    print(json.dumps({"expired": expired, "pruned": pruned}))
+    return 0
+
+
 def _cmd_hub_sync(args: argparse.Namespace) -> int:
     pol = _load_policy(Path(args.policy))
     hubs = _load_hubs_for_sync(args)
@@ -466,6 +489,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_kg.add_argument("--out-dir", required=True)
     p_kg.add_argument("--force", action="store_true")
     p_kg.set_defaults(fn=_cmd_keygen)
+
+    maintenance = sub.add_parser("maintain", help="Expire stale plans and prune expired login records on standalone SQLite")
+    maintenance.add_argument("--policy", required=True)
+    maintenance.add_argument("--peer-kid", required=True)
+    maintenance.add_argument("--sqlite-db", required=True)
+    maintenance.add_argument("--require-ntp-sync", action="store_true")
+    maintenance.set_defaults(fn=_cmd_maintain)
 
     for name, fn in (("portal", _cmd_portal), ("hub-sync", _cmd_hub_sync)):
         p = sub.add_parser(name, help=f"Run the GatedAgent {name} service")

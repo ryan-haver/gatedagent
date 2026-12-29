@@ -79,6 +79,8 @@ def read_tool_reply(response, request_id, timeout):
                         break
         value = dict(value) if isinstance(value, dict) else {}
         if result.get("isError"):
+            if value.get("ok") is not False:
+                value["state"] = "unknown"
             value["ok"] = False
             value.setdefault("code", "MCP_TOOL_ERROR")
         if type(value.get("ok")) is not bool:
@@ -153,12 +155,22 @@ class OOBApprovalClient:
         timeout_seconds: int = 180,
         auto_apply: bool = True,
     ) -> Dict[str, Any]:
-        """One-call helper: stage a Class-D plan and immediately auto-wait for Passkey approval."""
+        """Wait for a staged plan or session. Ordered sessions never auto-run."""
         staged = self.call_tool(stage_tool, arguments)
         if not staged.get("ok") or not staged.get("plan_ready"):
             return staged
+        if stage_tool in {"change_propose", "change_amend"} or "cs_id" in staged:
+            cs_id = staged.get("cs_id")
+            if not isinstance(cs_id, str) or not cs_id:
+                return {"ok": False, "code": "MISSING_SESSION_ID", "state": "unknown"}
+            seconds = min(240, max(1, int(timeout_seconds)))
+            waited = self.call_tool("change_wait", {"cs_id": cs_id, "timeout_seconds": seconds},
+                                    timeout=seconds + 15)
+            return {**staged, **waited, "cs_id": cs_id, "state": waited.get("state", "unknown")}
         plan = staged.get("plan") or {}
         pid = str(plan.get("plan_id") or "")
+        if not pid:
+            return {"ok": False, "state": "unknown", "code": "MISSING_PLAN_ID"}
         if plan.get("class") == "C":
             return self.apply_plan(pid) if auto_apply else staged
         return self.wait_for_approval(pid, timeout_seconds=timeout_seconds, auto_apply=auto_apply)

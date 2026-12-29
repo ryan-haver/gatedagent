@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.11", "3.12"]
+        python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -30,9 +30,7 @@ jobs:
           python -m pip wheel --no-deps -w "$RUNNER_TEMP/wheel" .
           python -m venv "$RUNNER_TEMP/smoke"
           "$RUNNER_TEMP/smoke/bin/pip" install "$RUNNER_TEMP"/wheel/*.whl
-          for cmd in gatedagent-ledger gatedagent-worker gatedagent-gateway hitl gatedagent; do
-            "$RUNNER_TEMP/smoke/bin/$cmd" --help
-          done
+          python tests/installed_commands.py "$RUNNER_TEMP/smoke/bin"
       - name: Smoke-test CLI wizard and doctor
         run: |
           gatedagent init --out /tmp/eg-ci --domain approve.example.com --admin alice --tenant team-a:approve.team-a.example.com:bob --peers 3 --hubs 2
@@ -57,9 +55,7 @@ jobs:
           test -x deploy/install.sh
           test -x src/hermes_oob_approvals/install.sh
           ./deploy/install.sh --prefix "$RUNNER_TEMP/ga" --init "$RUNNER_TEMP/demo"
-          for cmd in gatedagent-ledger gatedagent-worker gatedagent-gateway; do
-            "$RUNNER_TEMP/ga/bin/$cmd" --help
-          done
+          python3 tests/installed_commands.py "$RUNNER_TEMP/ga/bin"
           src/hermes_oob_approvals/install.sh "$RUNNER_TEMP/plugins"
           docker compose -f deploy/docker-compose.quickstart.yml config --quiet
           docker compose -f deploy/docker-compose.ha.yml config --quiet
@@ -76,6 +72,8 @@ jobs:
       - shell: pwsh
         run: |
           ./deploy/install.ps1 -Prefix "$env:RUNNER_TEMP/ga" -InitDir "$env:RUNNER_TEMP/demo"
+          python tests/installed_commands.py "$env:RUNNER_TEMP/ga/venv/Scripts"
+          if ($LASTEXITCODE -ne 0) { throw "Installed command checks failed" }
           ./tests/installer_failure.ps1
 
   docker-build:
@@ -88,6 +86,7 @@ jobs:
         run: |
           docker run --rm --network none --user 0 --entrypoint python \
             -e GATEDAGENT_DISPOSABLE_TEST=1 -v "$PWD/tests/session_container.py:/test.py:ro" \
+            -v "$PWD/tests/software_passkey.py:/software_passkey.py:ro" \
             -v "$PWD/deploy/examples:/fixtures:ro" gatedagent:local /test.py
       - name: Verify a clean lab reaches deep readiness
         run: |

@@ -75,6 +75,26 @@ def public_session(row):
             "idle_deadline", "approval_deadline")}
 
 
+def reconciliation(row, attempt_id, delivery):
+    """Report one attempt independently of cursor changes and late revocation."""
+    attempt = next((a for a in row["attempts"] if a["attempt_id"] == attempt_id), None)
+    if not attempt:
+        return {"ok": False, "code": "STATUS_UNAVAILABLE"}
+    status = attempt["status"]
+    view = dict(public_session(row), attempt_id=attempt_id, attempt_status=status,
+                after_revoke=bool(attempt.get("after_revoke")))
+    outcomes = {"SUCCEEDED": "succeeded", "FAILED": "failed", "DRIFT_REJECTED": "precondition_drift",
+                "ABORTED": "aborted"}
+    if status in outcomes:
+        return dict(view, ok=status == "SUCCEEDED", outcome=outcomes[status], code="STEP_" + status)
+    for bucket, code in (("deferred", "DELIVERY_DEFERRED"), ("pending", "LEDGER_COMPLETION_PENDING")):
+        for item in delivery.get(bucket, []):
+            if item["attempt_id"] == attempt_id:
+                return dict(view, ok=False, code=code, completion_pending=True,
+                            next_action="reconcile_step", deliver_after=item.get("deliver_after"))
+    return dict(view, ok=False, code="READBACK_REQUIRED", next_action="operator_readback")
+
+
 class Gateway:
     def __init__(self, ledger, workers, portal):
         parsed = urlsplit(portal)
@@ -149,19 +169,23 @@ class Gateway:
                         if k in executed}
                 if executed.get("session"):
                     view.update(public_session(executed["session"]))
+                if view.get("completion_pending"):
+                    view["next_action"] = "reconcile_step"
                 return view
             epoch = row["epoch"]
-            if not any(a["step"] == index and a["epoch"] == epoch for a in row["attempts"]):
+            candidates = [a for a in row["attempts"] if a["step"] == index and a["epoch"] == epoch]
+            if not candidates:
                 return {"ok": False, "code": "NO_ATTEMPT"}
-            self.workers[domain]("redeliver", base)
+            # Concurrent reservations can exist. Only a started attempt can have an external effect.
+            attempt = next((a for a in reversed(candidates) if a.get("started_at")), candidates[-1])
+            delivery = self.workers[domain]("redeliver", base)
             latest = self.ledger("get_session", base)
             if not latest.get("ok"):
                 return {"ok": False, "code": "STATUS_UNAVAILABLE"}
             row = latest["session"]
             if row["epoch"] != epoch:
                 return {"ok": False, "code": "STALE_STEP"}
-            if row["completed_steps"] < index:
-                return {"ok": False, "code": "READBACK_REQUIRED", **public_session(row)}
+            return reconciliation(row, attempt["attempt_id"], delivery)
         out = {"ok": True, **public_session(row)}
         if name in ("change_amend", "change_propose"):
             out.update(plan_ready=True, approval_url=f"{self.portal}/?cs={row['cs_id']}",

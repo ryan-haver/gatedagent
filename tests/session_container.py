@@ -1,5 +1,6 @@
 """Process smoke for the disposable, network-disabled CI container only."""
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ def run():
     if not Path("/.dockerenv").exists() or os.environ.get("GATEDAGENT_DISPOSABLE_TEST") != "1":
         raise RuntimeError("Use the CI container recipe")
     from hitl_core.crypto import generate_ed25519_keypair
+    from software_passkey import _SoftwarePasskey
 
     home = Path("/tmp/session-test")
     home.mkdir()
@@ -59,7 +61,56 @@ def run():
     def identity(role):
         return dict(user="broker-" + role, group="gatedagent-ipc", extra_groups=[])
 
+    # Only the disposable portal process owns the local approval store.
+    rp = "approve.example.com"
+    key = _SoftwarePasskey(rp, "https://" + rp)
+    subprocess.run([sys.executable, "-c", """
+from pathlib import Path
+import json, sys
+from enclave_approval.wizard import generate_deployment
+from enclave_approval.policy import validate_enclave_policy
+from enclave_approval.storage import SQLiteApprovalStore
+generate_deployment(out_dir=Path("approval/demo"), admin_principal="reviewer")
+policy = validate_enclave_policy(json.loads(Path("approval/demo/policies/primary.json").read_text()))
+store = SQLiteApprovalStore(Path("approval/portal.db"), policy, peer_kid="primary-p1")
+store.enroll_passkey(credential_id=sys.argv[1], principal_id="reviewer", role="owner", label="fixture",
+                     public_key_b64=sys.argv[2], sign_count=0, allow_initial_bootstrap=True)
+""", key.cred_id_b64, key.cose_pubkey_b64()], check=True, **identity("approval"))
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "60",
+                    "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
+                    "-keyout", "approval/tls.key", "-out", "approval/tls.crt"], check=True,
+                   stderr=subprocess.DEVNULL, **identity("approval"))
+    reviewer_tls = ssl.create_default_context(cafile="approval/tls.crt")
+    headers = {"Content-Type": "application/json", "Origin": "https://" + rp, "Sec-Fetch-Site": "same-origin"}
+
+    def visit(path, body=None):
+        conn = http.client.HTTPSConnection("127.0.0.1", 8444, timeout=5, context=reviewer_tls)
+        try:
+            conn.request("GET" if body is None else "POST", path, None if body is None else json.dumps(body), headers)
+            response = conn.getresponse()
+            data = json.loads(response.read())
+            assert response.status == 200, (path, response.status, data.get("error_code"), data.get("failures"))
+            if response.getheader("Set-Cookie"):
+                headers["Cookie"] = response.getheader("Set-Cookie").split(";")[0]
+            return data
+        finally:
+            conn.close()
+
     children = []
+    def start_portal():
+        children.append(subprocess.Popen(["gatedagent", "portal", "--bind", "127.0.0.1", "--port", "8444",
+            "--policy", "approval/demo/policies/primary.json", "--peer-kid", "primary-p1",
+            "--sqlite-db", "approval/portal.db", "--tls-cert", "approval/tls.crt", "--tls-key", "approval/tls.key",
+            "--session-socket", "ledger/rpc", "--session-trust", "trust.json"], **identity("approval")))
+        for _ in range(60):
+            assert children[-1].poll() is None
+            try:
+                assert visit("/healthz/deep")["session_ledger"] == "available"
+                return
+            except ConnectionRefusedError:
+                time.sleep(0.2)
+        raise RuntimeError("Reviewer portal did not start")
+
     try:
         for role, command in [
             ("ledger", ["gatedagent-ledger"]),
@@ -93,12 +144,21 @@ def run():
         session = client.call_tool("change_propose", {"title": "Pilot", "rationale": "Test",
             "steps": [{"domain": "fleet", "tool": "promote_build", "params": {"service": "api", "build": 7}}]})
         assert session.get("state") == "PENDING_APPROVAL", session
-        subprocess.run([sys.executable, "-c", """
-from hitl_ledger.ipc import call_unix_rpc
-import sys
-assert call_unix_rpc("ledger/rpc", "deny_pending", dict(cs_id=sys.argv[1], epoch=1,
-                     denied_by="reviewer", reason_code="wrong_target"))["ok"]
-""", session["cs_id"]], check=True, **identity("approval"))
+        start_portal()
+        challenge = visit("/api/auth/passkey/begin", {"principal_id": "reviewer"})["options"]["challenge"]
+        assert visit("/api/auth/passkey/finish", key.assert_challenge(challenge))["ok"]
+        path = "/api/changes?cs=" + session["cs_id"]
+        before = visit(path)["session"]
+        assert before["state"] == "PENDING_APPROVAL" and not before["attempts"]
+        children[-1].terminate()
+        children[-1].wait(timeout=5)
+        children.pop()
+        start_portal()
+        current = visit(path)["session"]
+        assert current["bundle_digest"] == before["bundle_digest"]
+        decision = {k: current[k] for k in ("cs_id", "epoch", "bundle_digest")}
+        assert visit("/api/changes/deny", dict(decision, reason_code="wrong_target"))["ok"]
+        assert not visit(path)["session"]["attempts"]
         assert client.call_tool("change_status", {"cs_id": session["cs_id"]})["state"] == "DENIED"
         print("Passed TLS proposal and denial with four distinct service identities")
     finally:

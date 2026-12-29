@@ -53,6 +53,7 @@ const tracker = {
 const origin = "https://approvals.test";
 const posts = [];
 let trackerDown = false;
+let loseDecision = false, failRefresh = false;
 async function serve(route) {
   const request = route.request();
   const url = new URL(request.url());
@@ -67,7 +68,15 @@ async function serve(route) {
   }
   if (request.method() === "POST") {
     posts.push([url.pathname, request.postDataJSON()]);
-    if (url.pathname === "/api/changes/finish") change.state = "ACTIVE";
+    if (url.pathname === "/api/changes/finish") {
+      change.state = "ACTIVE";
+      change.idle_deadline = now + 300;
+      change.session_not_after = now + 900;
+      if (loseDecision) {
+        failRefresh = true;
+        return route.abort("connectionreset");
+      }
+    }
     if (url.pathname === "/api/auth/logout") me.authenticated = false;
     if (url.pathname === "/api/auth/passkey/finish") me.authenticated = true;
     if (url.pathname === "/api/passkeys/register/finish") {
@@ -85,6 +94,7 @@ async function serve(route) {
     if (url.pathname === "/api/tracker/stage2/finish") remote.delivery_status = "SUBMITTED";
     return route.fulfill({json: {ok: true, plan: base, delivery_status: "SUBMITTED"}});
   }
+  if (url.pathname === "/api/me" && failRefresh) return route.abort();
   if (url.pathname === "/api/tracker" && trackerDown) return route.fulfill({status: 503, json: {ok: false}});
   if (url.pathname === "/auth/oidc/login") {
     me.authenticated = true;
@@ -356,11 +366,23 @@ async function verify(page) {
   await refresh();
   assert.equal(await limit.inputValue(), "600");
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  loseDecision = true;
   await page.click("#changes .primary");
+  await page.waitForSelector("#retry");
+  await page.waitForFunction(() => document.getElementById("status-banner").textContent.includes("Result unconfirmed"));
+  failRefresh = false;
+  await page.click("#retry");
+  await page.waitForFunction(() => document.getElementById("changes").textContent.includes("Idle deadline"));
+  assert.equal(posts.filter(([path]) => path === "/api/changes/finish").length, 1);
   await page.waitForSelector("#changes .primary", {state: "detached"});
   assert.deepEqual(posts.at(-2), ["/api/changes/begin", {cs_id: change.cs_id, epoch: 1,
     bundle_digest: "fixture", terms: {...change.prefilled_terms, granted_session_ttl_s: 600}}]);
   assert.equal(posts.at(-1)[0], "/api/changes/finish");
+  change.state = "CANCEL_REQUIRED";
+  change.lock_deadline = now + 60;
+  await refresh();
+  assert.match(await text("#changes"), /Cancel by/);
+  assert.doesNotMatch(await text("#changes"), /Idle deadline/);
   while (events.length < 100) events.push({...events[0], event_id: "ev_" + (events.length + 1)});
   await nav("audit");
   await page.selectOption("#audit-source", "local");

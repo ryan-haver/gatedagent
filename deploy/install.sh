@@ -62,7 +62,7 @@ python3 -m venv "${PREFIX}/venv"
 "${PREFIX}/venv/bin/pip" install --upgrade pip >/dev/null
 "${PREFIX}/venv/bin/pip" install "${REPO_ROOT}" >/dev/null
 
-for cmd in gatedagent gatedagent-hub gatedagent-cert-renew gatedagent-claim gatedagent-worker gatedagent-ledger gatedagent-gateway hitl; do
+for cmd in gatedagent gatedagent-hub gatedagent-cert-renew gatedagent-claim gatedagent-worker gatedagent-ledger gatedagent-gateway gatedagent-test-proposer hitl; do
   ln -sf "${PREFIX}/venv/bin/${cmd}" "${PREFIX}/bin/${cmd}"
 done
 
