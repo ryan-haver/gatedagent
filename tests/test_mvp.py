@@ -165,11 +165,16 @@ def test_interrupted_start_never_runs(pilot, monkeypatch, interruption):
     monkeypatch.setattr(proxy, "execute_session_step", interrupted)
     result = agent("run_step", cs_id=cs, step=1)
     assert result["completion_pending"] and result["next_action"] == "reconcile_step"
+    if interruption == "before":
+        # Simulate a competing claim with no local execution record.
+        other = agent("run_step", cs_id=cs, step=1)
+        assert other["code"] == "WORKER_STEP_NONCE_REPLAY_BLOCKED"
     for _ in range(2):
         report = agent("reconcile_step", cs_id=cs, step=1)
+        assert report["attempt_id"] == result["attempt_id"]
         assert not report["ok"] and report["code"] == "STEP_FAILED", report
         assert report["state"] == "HALTED" and report["next_action"] == "amend_or_cancel"
-    assert len(read(cs)["attempts"]) == 1 and not calls
+    assert len(read(cs)["attempts"]) == (2 if interruption == "before" else 1) and not calls
     assert not proxy.verifier.pending_completions(cs)
 
 

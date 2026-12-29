@@ -86,8 +86,9 @@ def test_tls_rotation_survives_restart(tmp_path):
     renewed = (x509.CertificateBuilder().subject_name(leaf.subject).issuer_name(ca.subject)
                .serial_number(x509.random_serial_number()).public_key(leaf.public_key())
                .not_valid_before(leaf.not_valid_before_utc)
-               .not_valid_after(leaf.not_valid_after_utc + datetime.timedelta(days=60))
-               .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(root.public_key()), False))
+               .not_valid_after(leaf.not_valid_after_utc + datetime.timedelta(days=60)))
+    authority = leaf.extensions.get_extension_for_class(x509.AuthorityKeyIdentifier).value
+    assert authority.key_identifier == ca.extensions.get_extension_for_class(x509.SubjectKeyIdentifier).value.digest
     for ext in leaf.extensions:
         renewed = renewed.add_extension(ext.value, ext.critical)
     new = renewed.sign(root, hashes.SHA256())

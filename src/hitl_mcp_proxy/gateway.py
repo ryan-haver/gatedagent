@@ -75,11 +75,18 @@ def public_session(row):
             "idle_deadline", "approval_deadline")}
 
 
-def reconciliation(row, attempt_id, delivery):
+def reconciliation(row, index, delivery):
     """Report one attempt independently of cursor changes and late revocation."""
-    attempt = next((a for a in row["attempts"] if a["attempt_id"] == attempt_id), None)
-    if not attempt:
+    candidates = [a for a in row["attempts"] if a["step"] == index and a["epoch"] == row["epoch"]]
+    if not candidates:
         return {"ok": False, "code": "STATUS_UNAVAILABLE"}
+    # A second reservation can be unused. Prefer the external attempt, then a
+    # settled result or a worker delivery, over a bare reservation.
+    reported = {item["attempt_id"] for bucket in ("delivered", "pending", "deferred")
+                for item in delivery.get(bucket, [])}
+    attempt = max(reversed(candidates), key=lambda a: (
+        a.get("started_at") is not None, a["status"] != "RESERVED", a["attempt_id"] in reported))
+    attempt_id = attempt["attempt_id"]
     status = attempt["status"]
     view = dict(public_session(row), attempt_id=attempt_id, attempt_status=status,
                 after_revoke=bool(attempt.get("after_revoke")))
@@ -173,11 +180,8 @@ class Gateway:
                     view["next_action"] = "reconcile_step"
                 return view
             epoch = row["epoch"]
-            candidates = [a for a in row["attempts"] if a["step"] == index and a["epoch"] == epoch]
-            if not candidates:
+            if not any(a["step"] == index and a["epoch"] == epoch for a in row["attempts"]):
                 return {"ok": False, "code": "NO_ATTEMPT"}
-            # Concurrent reservations can exist. Only a started attempt can have an external effect.
-            attempt = next((a for a in reversed(candidates) if a.get("started_at")), candidates[-1])
             delivery = self.workers[domain]("redeliver", base)
             latest = self.ledger("get_session", base)
             if not latest.get("ok"):
@@ -185,7 +189,7 @@ class Gateway:
             row = latest["session"]
             if row["epoch"] != epoch:
                 return {"ok": False, "code": "STALE_STEP"}
-            return reconciliation(row, attempt["attempt_id"], delivery)
+            return reconciliation(row, index, delivery)
         out = {"ok": True, **public_session(row)}
         if name in ("change_amend", "change_propose"):
             out.update(plan_ready=True, approval_url=f"{self.portal}/?cs={row['cs_id']}",

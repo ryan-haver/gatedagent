@@ -68,6 +68,7 @@ def test_separate_test_principals(monkeypatch, tmp_path):
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
     ctx.load_cert_chain(crt, priv)
     client_ctx = ssl.create_default_context(cadata=ca.public_bytes(Encoding.PEM).decode())
+    client_ctx.verify_flags |= ssl.VERIFY_X509_STRICT
     server = gateway.BoundedTLSThreadingHTTPServer(("127.0.0.1", 0),
         gateway.handler(lab.ProposalLab(stream), [a, b]), ssl_context=ctx)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
