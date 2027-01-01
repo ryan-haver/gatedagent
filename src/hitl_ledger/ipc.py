@@ -33,6 +33,13 @@ def uid_for_user(username: str) -> int:
     return pwd.getpwnam(username).pw_uid
 
 
+def _strict_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate RPC field")
+    return result
+
+
 def serve_unix_rpc(
     sock_path: str | Path,
     allowed_caller_user: Optional[str],
@@ -40,6 +47,7 @@ def serve_unix_rpc(
     *,
     method_acl: Optional[Mapping[str, Iterable[str]]] = None,
     pass_peer_user: bool = False,
+    strict_request: bool = False,
 ) -> None:
     """Serve JSON-RPC over a local Unix socket with SO_PEERCRED per-method UID ACLs."""
     _require_linux()
@@ -107,7 +115,11 @@ def serve_unix_rpc(
             raw = b"".join(chunks).decode("utf-8").strip()
             if not raw:
                 return
-            req = json.loads(raw)
+            req = json.loads(raw, object_pairs_hook=_strict_object if strict_request else None)
+            if strict_request and (type(req) is not dict or req.keys() != {"method", "params"}
+                                   or type(req["method"]) is not str or type(req["params"]) is not dict):
+                conn.sendall(b'{"ok":false,"code":"INVALID_ARGUMENTS"}\n')
+                return
             method = str(req.get("method", ""))
             params = req.get("params") if isinstance(req.get("params"), dict) else {}
 

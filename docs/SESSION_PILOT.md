@@ -2,6 +2,21 @@
 
 Use a dedicated test host, a private network and a reversible test resource. This is an opt-in pilot for one estate with one reviewer in the sample trust snapshot. The existing Compose lab and rqlite portal do not start these services. The session ledger and each worker use separate local SQLite databases. There is no automatic session failover. Keep ordinary single-plan traffic on its existing broker.
 
+## Validate without activation
+
+Run `python -B -m pytest tests/test_session_preflight.py tests/test_pilot_services.py` with development dependencies. These tests generate disposable material. The preflight tests invoke the actual ledger, worker and gateway check paths and intercept portal construction with a synthetic store. Do not use the portal startup command for a dry run. It can open a store before it checks the session flags.
+
+Use `hitl_ledger.preflight.assess` with a separately confirmed reviewer roster and sanitized operator records. The `local()` example in the preflight test defines the typed inputs. Include each possible reviewer, even a standby. Supply one authoritative ledger endpoint, the ordered gateway and the ordered UniFi worker. The inventory-only fixture worker cannot fill this role. Host means one OS execution environment. Namespace means a common local socket view and peer identity domain. Record unknown evidence as `None`. Never substitute a matching number or path on another machine. Supply the exact expected RP hostname, realm and independently pinned trust file SHA-256. Keep deployment records in the private integration.
+
+The evaluator checks for a single local layout. It cannot inspect real identities, files, links, kernel permissions, running processes, cryptographic keys or enrollment. Every result has `activation_allowed=false`. A HOLD lists the missing or conflicting evidence. OFFLINE_MATCH means the supplied metadata agrees. Record separately how each assertion was established and preserve the source revision. Always verify the following before an owner decision.
+
+- The existing service environment determines the ledger database and socket. The sample unit overrides the executable defaults. Compare effective `HITL_LEDGER_SOCK`, `HITL_LEDGER_DB`, `HITL_TRUST_PATH` and `HITL_LEDGER_KEY` with all clients. Keep portal state, durable worker attempts and ledger state distinct. Never provision another authority to work around a missing socket.
+- Require synchronized clocks, Linux peer credentials, local socket reachability and distinct service identities. Verify actual method permissions and parent directory traversal. Group write access alone does not authorize ledger calls. A remote reviewer needs independently reviewed architecture. Do not forward or expose the socket.
+- Check the exact ledger signing key against ledger-v1, worker attestations against the registered domain, resolution enforcement, matching trust manifests, configured realm, RP, allowed HTTPS origin and active reviewer key, tier and owner. Confirm authenticated reviewer login, non-self approval, freeze behavior, signed evidence, recovery and backups. The check commands below each cover only part of this list.
+- Portal session review requires Linux, TLS, both session options and matching trust. Both options absent leaves review disabled. The deep health check uses get_settings when enabled. A successful read alone establishes neither operational readiness nor agreement across peers. Test denial, expiration, replay protection, lost replies and failover in isolation.
+
+The offline match covers explicit local database paths only. Unknown or external reviewer storage stays on hold for separate verification. The state and socket collision codes also flag missing path evidence.
+
 ## Prepare the host
 
 1. Install from a reviewed checkout with `./deploy/install.sh --prefix /opt/gatedagent`. Use a host with systemd, Linux peer credentials and synchronized time. Verify `timedatectl show -p NTPSynchronized --value` reports yes.

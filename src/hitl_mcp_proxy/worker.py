@@ -44,6 +44,18 @@ def main():
     mode.add_argument("--fixture-supervise", action="store_true", help="One local fixture recovery check")
     args = parser.parse_args()
     cfg = json.loads(args.config.read_text(encoding="utf8"), object_pairs_hook=unique_fields)
+    if "unifi_replay_inventory" in cfg:
+        from .unifi_inventory import inventory_handler
+        if args.readback is not None or args.fixture_supervise:
+            parser.error("Inventory accepts no reconciliation or supervision")
+        try:
+            handler = inventory_handler(cfg, args.config.parent)
+        except (ValueError, TypeError, KeyError, OSError):
+            parser.error("Invalid offline inventory configuration or capture")
+        if args.check:
+            return 0
+        serve_unix_rpc(cfg["worker_socket"], "broker-gw", handler, strict_request=True)
+        return 0
     if args.fixture_supervise:
         from .unifi_fixture import Fixture
         profile, observe = configuration(cfg)
