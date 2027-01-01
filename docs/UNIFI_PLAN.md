@@ -42,6 +42,19 @@ Review amendments. Check continuous pagination and full zone-pair coverage inclu
 
 Review amendments. Select inventory-only mode before touching any key, ledger, verifier or state. Require the gateway peer and empty arguments. Read bounded bytes once per request and check pin, digest and freshness on those same bytes. Test forbidden paths with sentinels. Constrain the worker only, without promising global client isolation. For ordered sessions require a complete independent reviewer roster, local host and IPC identity, distinct service identities, consistent trust, socket and state paths. Unknown or split evidence stays on hold. Even matching metadata grants no authority.
 
+## Recovery candidate • offline only
+
+Base `398757e` stays pinned. Extend the existing replay supervisor for interrupted changes. No handler, grant, deployment, scheduler, network access, new authority or new database. Keep ordinary normalized fixtures compatible.
+
+1. Check the existing recovery deadline, ownership and exact checkpoint under the fixture lock. Independently observe the committed synthetic controller target through a read-only connection, alongside the existing fresh supervisor background capture. A stopped worker may leave only a zone, a full change, no change or an uncertain retirement.
+2. Commit only the covered inverse and a durable verification-pending marker in one transaction. Verify the committed result independently after that transaction. A restarted observer must resume verification only. Never repeat the inverse, trust a worker success flag, reopen access or overwrite a subsequent operator edit. Require fresh, ordered background captures and exact post-change target, generation and lease. Persist local evidence on success and hold on disagreement.
+3. Exercise expiry in a separate disposable process with synthetic time. Test loss of the worker, loss of the observer after rollback, handoff during the wait, clock errors, partial changes, missing readback, concurrent edits and duplicate observers. Preserve the original deadline through a linked close without following unrelated leases. Unknown ledger outcomes stay unknown.
+4. Independent design and precommit review, full local regression and private coordinator handoff of the candidate hash. No private checkout edits or remote publication. Persistent or production recovery remains unqualified.
+
+Review amendments. Bind pending proof to the checkpoint, lease, expected target and generation plus the first capture's sequence, time and background digest. Recheck committed state under lock before releasing the lease. Only a waiting observer may follow a direct, verified open-to-close handoff. Explicit stale tickets remain invalid.
+
+Readback coverage includes changed zone membership, directional rule ordering, enabled state and active dependencies both before and after a covered inverse. Use the documented [network references](https://developer.ui.com/network/v11.1.69/getnetworkreferences), [zone membership](https://developer.ui.com/network/v11.1.69/getfirewallzone) and [firewall resources](https://developer.ui.com/network/v11.1.69/firewall) as review references. Treat fixture dependencies as a synthetic projection only. Assume neither empty-zone creation nor conditional deletion support.
+
 ## Explicit exclusions
 
 DHCP and port/trunk changes, host bridge changes, NAT, WAN, cross-site administration, DNS, offsite access, device enrollment, app permissions, general rule editing, arbitrary destination ports, system zone changes and wholesale restore remain unavailable. No guest is connected by this module. Main application attachments require new review. The independent recovery supervisor is a fixture interface, not an installed timer. A real supervisor must be demonstrated independently of the controller and broker before any live qualification.
