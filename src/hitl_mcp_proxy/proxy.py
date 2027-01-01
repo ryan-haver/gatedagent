@@ -67,6 +67,7 @@ def load_adapter_manifests(manifest_dir: Path | str) -> Dict[str, AdapterManifes
                 undo_hint=str(entry.get("undo_hint", "")),
             )
             if (not dom or not m.tool or not m.downstream_tool or m.tool in out or m.action_class != "D"
+                    or (dom == "unifi" and (m.tool == "qualify_network" or m.tool.startswith("fixture_")))
                     or m.min_tier not in {"H1", "H2"} or not set(m.arg_patterns) <= allow):
                 raise ValueError(f"Invalid or duplicate adapter: {m.tool}")
             for pattern in m.arg_patterns.values():

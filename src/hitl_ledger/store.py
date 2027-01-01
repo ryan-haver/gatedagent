@@ -619,6 +619,10 @@ class LedgerStore:
                     return {"ok": False, "code": "PROPOSAL_HOURLY_RATE_LIMIT"}
 
                 # Normalize 1..N steps and compute digests
+                if any(s.get("domain") == "unifi" and s.get("tool") == "qualify_network" for s in steps):
+                    if len(steps) != 1 or not self.require_resolutions:
+                        con.execute("ROLLBACK")
+                        return {"ok": False, "code": "SINGLE_SIGNED_FIXTURE_STEP_REQUIRED"}
                 norm_steps: List[Dict[str, Any]] = []
                 for idx, st in enumerate(steps, start=1):
                     if self.require_resolutions and not check_resolution(st, self.trust):
@@ -655,6 +659,24 @@ class LedgerStore:
                 cs_id = f"cs_{secrets.token_hex(8)}"
                 b_digest = compute_bundle_digest(cs_id=cs_id, epoch=1, frozen_prefix_len=0, ordered_steps=norm_steps)
                 approval_dl = now + int(settings["approval_request_ttl_s"])
+                if norm_steps[0]["domain"] == "unifi" and norm_steps[0]["tool"] == "qualify_network":
+                    approval_dl = min(approval_dl, norm_steps[0]["params"]["valid_before"] - 1)
+                    if approval_dl <= now:
+                        con.execute("ROLLBACK")
+                        return {"ok": False, "code": "STALE_SNAPSHOT"}
+                    # A lost reply must not create a second prompt for the same pending effect.
+                    for pending in con.execute(
+                            "SELECT * FROM sessions WHERE principal_id=? AND state='PENDING_APPROVAL'",
+                            (principal_id,)):
+                        prior = self._format_session_view(con, pending)
+                        spec = prior["steps"][0]
+                        if (spec["domain"] == "unifi" and spec["tool"] == "qualify_network"
+                                and spec["params"] == norm_steps[0]["params"]):
+                            con.execute("COMMIT")
+                            if (pending["title"], pending["rationale"], pending["requested_ttl_s"]) != (
+                                    title[:180], rationale[:500], requested_ttl_s):
+                                return {"ok": False, "code": "FIXTURE_PROPOSAL_PENDING"}
+                            return {"ok": True, "session": prior}
 
                 con.execute(
                     "INSERT INTO sessions (cs_id, realm, principal_id, title, rationale, state, epoch, fence_epoch, cursor, "
@@ -1097,6 +1119,10 @@ class LedgerStore:
                 if not isinstance(new_tail_steps, list) or len(new_tail_steps) < 1:
                     con.execute("ROLLBACK")
                     return {"ok": False, "code": "AMENDMENT_STEPS_REQUIRED"}
+                if any(s.get("domain") == "unifi" and s.get("tool") == "qualify_network"
+                       for s in old_steps + new_tail_steps):
+                    con.execute("ROLLBACK")
+                    return {"ok": False, "code": "FRESH_FIXTURE_SESSION_REQUIRED"}
                 if prefix_len - frozen_len + len(new_tail_steps) > int(settings["max_steps_per_bundle"]):
                     con.execute("ROLLBACK")
                     return {"ok": False, "code": f"TAIL_EXCEEDS_MAX_BUNDLE:{settings['max_steps_per_bundle']}"}
@@ -1555,6 +1581,11 @@ class LedgerStore:
                     con.execute("ROLLBACK")
                     return {"ok": False, "code": f"ATTEMPT_ALREADY_SETTLED:{att['status']}"}
                 cs_id = str(att["cs_id"])
+                if (worker_domain == "unifi" and att["tool"] == "qualify_network"
+                        and (outcome == "succeeded" or "result_digest" in a_payload)
+                        and a_payload.get("result_digest") != sha256_hex(canonical_bytes(dict(result)))):
+                    con.execute("ROLLBACK")
+                    return {"ok": False, "code": "EVIDENCE_MISMATCH"}
                 interrupted = (outcome == "failed" and result.get("state") == "not_submitted"
                                and result.get("code") == "WORKER_INTERRUPTED_BEFORE_EXECUTION")
                 if (any(a_payload.get(k) != att[k] for k in ("cs_id", "step", "attempt_id", "step_digest", "domain", "epoch"))

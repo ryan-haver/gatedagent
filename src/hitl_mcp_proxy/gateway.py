@@ -16,6 +16,7 @@ from enclave_approval.tls_server import BoundedTLSThreadingHTTPServer
 from hitl_core.canonical import canonical_bytes
 from hitl_ledger.ipc import call_unix_rpc
 from hitl_mcp_proxy import proposal_lab
+from hitl_mcp_proxy.unifi_worker import OP, SCOPES
 
 CS = {"type": "string", "pattern": "^cs_[a-f0-9]{16}$"}
 INDEX = {"type": "integer", "minimum": 1, "maximum": 20}
@@ -29,6 +30,14 @@ def tool(name, description, required=(), **fields):
     return {"name": "change_" + name, "description": description, "inputSchema": {
         "type": "object", "properties": fields, "required": list(required), "additionalProperties": False}}
 
+
+FIXTURE_TOOLS = {t["name"]: t for t in [
+    tool("unifi_inventory", "Read the configured synthetic site and dependencies. No controller access."),
+    tool("unifi_preview", "Preview one synthetic network change. No approval or execution.",
+         ("operation",), operation=OP),
+    tool("unifi_evidence", "Retrieve scoped fixture verification for a session you proposed.",
+         ("cs_id",), cs_id=CS),
+]}
 
 TOOLS = {t["name"]: t for t in [
     tool("catalog", "List reviewed operations available to this caller."),
@@ -50,6 +59,8 @@ TOOLS = {t["name"]: t for t in [
 def validate(schema, value):
     """Validate the small closed input schema published by this endpoint."""
     kind = schema["type"]
+    if "enum" in schema and value not in schema["enum"]:
+        raise ValueError()
     if kind == "object":
         if not isinstance(value, dict) or not set(schema.get("required", ())) <= value.keys():
             raise ValueError()
@@ -110,15 +121,59 @@ class Gateway:
             raise ValueError("Expected an HTTPS portal origin")
         self.ledger, self.workers, self.portal = ledger, workers, portal.rstrip("/")
 
+    def available(self, allowed):
+        tools = dict(TOOLS)
+        if "unifi" in self.workers:
+            tools.update({name: spec for name, spec in FIXTURE_TOOLS.items() if SCOPES[name] in allowed})
+        return tools
+
+    def _fixture(self, principal, name, args):
+        worker = self.workers["unifi"]
+        if name != "change_unifi_evidence":
+            return worker(SCOPES[name].split("/")[1], args)
+        result = self.ledger("get_session", dict(principal_id=principal, cs_id=args["cs_id"]))
+        row = result.get("session") or {}
+        if (not result.get("ok") or row.get("principal_id") != principal or row.get("epoch") != 1
+                or len(row.get("steps", [])) != 1):
+            return {"ok": False, "code": "EVIDENCE_UNAVAILABLE"}
+        spec = row["steps"][0]
+        if (spec["domain"], spec["tool"]) != ("unifi", "qualify_network"):
+            return {"ok": False, "code": "EVIDENCE_UNAVAILABLE"}
+        attempt = next((a for a in row["attempts"] if a["epoch"] == 1 and a["step"] == 1
+                        and a["domain"] == "unifi" and a["tool"] == spec["tool"]
+                        and a.get("started_at") is not None), None)
+        if attempt is None:
+            return {"ok": False, "code": "NO_STARTED_ATTEMPT"}
+        report = worker("fixture_evidence", dict(attempt_id=attempt["attempt_id"],
+                                                 plan_digest=spec["params"]["plan_digest"]))
+        if not report.get("ok"):
+            return report
+        evidence = report["evidence"]
+        recorded = attempt.get("result") or {}
+        interrupted = (attempt["status"] == "OUTCOME_UNKNOWN"
+                       and recorded.get("code") == "WORKER_INTERRUPTED_BEFORE_COMPLETION")
+        if (evidence["attempt_id"] != attempt["attempt_id"]
+                or evidence["plan_digest"] != spec["params"]["plan_digest"]
+                or (not interrupted and (evidence["checkpoint"] != recorded.get("checkpoint")
+                                         or evidence["verification"] != recorded.get("verification")))):
+            return {"ok": False, "code": "RECONCILE_EVIDENCE_REQUIRED"}
+        return dict(ok=True, cs_id=row["cs_id"], epoch=1, step=1, state=row["state"],
+                    evidence_source="local_only" if interrupted else "ledger_matched",
+                    operator_review=attempt["status"] == "OUTCOME_UNKNOWN",
+                    attempt_status=attempt["status"], evidence=evidence)
+
     def invoke(self, principal, allowed, name, args):
-        if name not in TOOLS:
+        specs = self.available(allowed)
+        if name not in specs:
             return {"ok": False, "code": "UNKNOWN_TOOL"}
         try:
-            validate(TOOLS[name]["inputSchema"], args)
+            validate(specs[name]["inputSchema"], args)
             if len(canonical_bytes(args)) > 32768:
                 raise ValueError()
         except (KeyError, TypeError, ValueError):
             return {"ok": False, "code": "INVALID_ARGUMENTS"}
+        if name in FIXTURE_TOOLS:
+            return self._fixture(principal, name, args)
         if name == "change_catalog":
             items = []
             for domain, worker in self.workers.items():
@@ -132,6 +187,9 @@ class Gateway:
         if "cs_id" in args:
             base["cs_id"] = args["cs_id"]
         if name in ("change_propose", "change_amend"):
+            if (any(s["domain"] == "unifi" and s["tool"] == "qualify_network" for s in args["steps"])
+                    and (len(args["steps"]) != 1 or name != "change_propose")):
+                return {"ok": False, "code": "SINGLE_SIGNED_FIXTURE_STEP_REQUIRED"}
             resolved = []
             for item in args["steps"]:
                 domain = item["domain"]
@@ -275,7 +333,7 @@ def handler(gateway, clients):
                 elif method == "ping":
                     result = {}
                 elif method == "tools/list":
-                    result = {"tools": list(TOOLS.values())}
+                    result = {"tools": list(gateway.available(client["tools"]).values())}
                 elif method == "tools/call":
                     answer = gateway.invoke(client["principal"], client["tools"], params["name"], params.get("arguments", {}))
                     result = {"isError": not answer.get("ok"), "structuredContent": answer,

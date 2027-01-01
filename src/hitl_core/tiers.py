@@ -48,6 +48,7 @@ TOOL_MIN_TIER: Dict[str, Tuple[str, str]] = {
     "lxc_destroy": ("D", "H1"),
     "container_restart": ("D", "H1"),
     "unifi_action": ("D", "H1"),
+    "qualify_network": ("D", "H1"),
 }
 
 _AUTO_SNAP_RE = re.compile(r"^(?:agent|hitl|hermes)-auto-[a-z0-9][a-z0-9_-]{1,36}$")

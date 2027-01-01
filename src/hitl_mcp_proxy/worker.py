@@ -11,6 +11,8 @@ from hitl_ledger.ipc import call_unix_rpc, serve_unix_rpc
 from hitl_ledger.service import WORKER_USER_TO_DOMAIN
 from hitl_worker_sdk.verifier import WorkerVerifier
 from .proxy import DownstreamMCPProxyWorker, load_adapter_manifests
+from .proposal_lab import unique_fields
+from .unifi_worker import Qualification, configuration
 
 
 def make_worker(proxy, ledger):
@@ -39,8 +41,17 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="Validate configuration without starting")
     mode.add_argument("--readback", type=Path, help="Operator-observed completion JSON. Never runs a tool.")
+    mode.add_argument("--fixture-supervise", action="store_true", help="One local fixture recovery check")
     args = parser.parse_args()
-    cfg = json.loads(args.config.read_text(encoding="utf8"))
+    cfg = json.loads(args.config.read_text(encoding="utf8"), object_pairs_hook=unique_fields)
+    if args.fixture_supervise:
+        from .unifi_fixture import Fixture
+        profile, observe = configuration(cfg)
+        if not Path(cfg["state_db"]).is_file():
+            parser.error("No existing qualification state")
+        status = Fixture(cfg["state_db"], profile, observe).supervise()
+        print(json.dumps({"mode": "fixture", "status": status}))
+        return 1 if status == "HOLD" else 0
     domain = cfg["domain"]
     if domain not in WORKER_USER_TO_DOMAIN.values():
         parser.error("Unregistered ledger domain")
@@ -52,6 +63,16 @@ def main():
         return WorkerVerifier(domain=domain, trust=trust, attest_priv_key=key, state_db_path=cfg["state_db"])
 
     ledger = partial(call_unix_rpc, cfg["ledger_socket"])
+    if "unifi_fixture" in cfg:
+        if args.readback:
+            parser.error("Qualification does not accept manual outcome overrides")
+        profile, observe = configuration(cfg)
+        if args.check:
+            return 0
+        worker = Qualification(open_verifier(), profile, observe)
+        worker.verifier.deliver_pending_completions(ledger)
+        serve_unix_rpc(cfg["worker_socket"], "broker-gw", worker.handler(ledger))
+        return 0
     if args.readback:
         obs = json.loads(args.readback.read_text(encoding="utf8"))
         if obs.get("outcome") not in {"succeeded", "failed"} or not obs.get("result", {}).get("evidence_ref"):

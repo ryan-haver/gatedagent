@@ -577,6 +577,9 @@ def _verify_bundle(bundle, trust):
     for a in attestations:
         payload = a.get("payload", {}) if isinstance(a, Mapping) else {}
         event = attempts.get(payload["attempt_id"], {})
+        if ("result_digest" in payload
+                and payload["result_digest"] != sha256_hex(canonical_bytes(event.get("result")))):
+            errors.append("Worker result does not match signed evidence")
         status = {"precondition_drift": "DRIFT_REJECTED"}.get(payload["outcome"], payload["outcome"].upper())
         if (payload.get("cs_id") != cs_id or event.get("status") != status
                 or any(event.get(k) != payload[k] for k in ("domain", "epoch", "step"))):

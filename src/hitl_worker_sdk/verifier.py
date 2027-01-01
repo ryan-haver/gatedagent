@@ -230,6 +230,7 @@ class WorkerVerifier:
         step_digest: str,
         outcome: str,
         observed_target: str = "",
+        result_digest: Optional[str] = None,
     ) -> Dict[str, Any]:
         payload = {
             "v": 1,
@@ -243,6 +244,8 @@ class WorkerVerifier:
             "observed_target": str(observed_target),
             "finished_at": int(self._clock()),
         }
+        if result_digest is not None:
+            payload["result_digest"] = result_digest
         return sign_domain_object(
             DOM_STEP_ATTEST_V1,
             payload,
@@ -740,6 +743,7 @@ class WorkerVerifier:
         # without breaking 3-arg validate_fn(tool, params, resolution) compatibility.
         val_resolution = dict(resolution)
         val_resolution["_verified_grant_meta"] = dict(grant_meta or {})
+        val_resolution["_verified_step_count"] = len(grant["claims"]["steps"])
         val_resolution["_verified_principal_id"] = str(claim.get("principal_id") or principal_id or "")
         ok_v, v_code = validate_fn(tool, params, val_resolution)
         if not ok_v:
@@ -830,6 +834,8 @@ class WorkerVerifier:
             step_digest=recomputed_step_digest,
             outcome=outcome,
             observed_target=str(step_spec.get("target_key", "")),
+            result_digest=(sha256_hex(canonical_bytes(exec_res))
+                           if self.domain == "unifi" and tool == "qualify_network" else None),
         )
         # The final outcome supersedes this execution's own intent, whatever happened to it meanwhile
         # (delivered after its lease, being delivered, or replaced by a readback reconciliation): it
