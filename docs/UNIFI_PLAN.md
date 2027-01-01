@@ -68,6 +68,19 @@ Review amendments. Require exact equality of the network UUID sets, matching sha
 
 Precommit review amendment. Iterate boundary roles in fixture order. Changing only the order of JSON object keys must preserve the observation and both digests.
 
+## Bounded diagnostics for Network 11.1.69
+
+Start from local `3f6da22` on a separate branch. One reviewed offline milestone. The schema candidate stays available. No change to qualification contracts, permissions, inventory workers, MCP tools, deployment or private integration.
+
+1. Add a library-only bytes reader alongside replay with its own closed diagnostic envelope and result. Reuse the size bound, duplicate-key rejection, version, site, revision, page and ID checks. Require synthetic info, gateway overviews, per-network references, zones, policies and ordering only. Omit profiles, details, approvals, independent checks, role assignments and observation data from this contract. No conversion to a replay or worker input.
+2. Validate every network's reference report. Keep positive counts with optional full UUID lists distinct from count-only entries. Reject partial, duplicate or unknown resource records. Check zone membership for known networks. Retain unmatched member UUIDs explicitly as unresolved without inferring their type or access. Require unique zones by UUID, without the six-role assumption.
+3. Partition simple IPv4 policies by documented metadata origin. Require complete directed order coverage including self and empty pairs, accounting for every user-defined rule exactly once. Keep system and derived rules unordered. Never infer effective policy, total order, eligibility or safety. Surface unsupported shapes as holds. Defer nested filters and other management variants.
+4. Before implementation obtain independent design review. Exercise positive and malformed bodies, coverage errors and limits. Demonstrate rejection of input and output by worker paths including clean diagnostic results. Check unchanged qualification, review the implementation independently, run regression and hygiene checks, then hand off the local revision and limitations.
+
+Review amendments. Bound unresolved members and ID lists. Validate both zone IDs for every origin. Test count-only, system-only and explicitly empty policy collections, disabled rules and cross-pair mistakes. Prove both replay contracts reject diagnostic input and output, even with a correct file hash. Also test the normalized worker with a valid profile.
+
+Scale acceptance. Exercise a generic 12-zone, 144-pair, 22-network and 450-policy capture with mixed origins, pagination and references. Confirm diagnostic output cannot enter qualification. Use no site inventory.
+
 ## Explicit exclusions
 
 DHCP and port/trunk changes, host bridge changes, NAT, WAN, cross-site administration, DNS, offsite access, device enrollment, app permissions, general rule editing, arbitrary destination ports, system zone changes and wholesale restore remain unavailable. No guest is connected by this module. Main application attachments require new review. The independent recovery supervisor is a fixture interface, not an installed timer. A real supervisor must be demonstrated independently of the controller and broker before any live qualification.

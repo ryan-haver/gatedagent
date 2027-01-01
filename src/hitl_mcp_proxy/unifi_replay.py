@@ -1,6 +1,7 @@
 """Closed offline read adapter. Input is synthetic JSON, never a URL or MCP argument."""
 from dataclasses import asdict, dataclass
 import json
+from typing import Literal, TypedDict
 from uuid import UUID
 
 from hitl_core.canonical import b64url_encode
@@ -10,6 +11,7 @@ from .unifi_plan import Hold, digest, fields, label, private, require, validate_
 # A v1 replay shape, not an assertion about a deployed API or an export format.
 CONTRACT = "unifi-replay-v1"
 MAX_BYTES = 4 * 1024 * 1024
+DIAGNOSTIC = "unifi-network-11.1.69-diagnostic-v1"
 
 
 def uid(value):
@@ -22,6 +24,11 @@ def distinct(pairs):
     obj = dict(pairs)
     require(len(obj) == len(pairs), "DUPLICATE_KEY")
     return obj
+
+
+def _decode(raw: bytes) -> dict:
+    require(type(raw) is bytes and 0 < len(raw) <= MAX_BYTES, "CAPTURE_SIZE")
+    return json.loads(raw.decode("utf8"), object_pairs_hook=distinct)
 
 
 def rows(pages, revision, limit):
@@ -86,6 +93,11 @@ def inventory(doc, protected, *, profile=None):
         prefixes.append(net)
         baseline.append(dict(name=name, vlan=tag, subnet=str(net)))
 
+    ordered = _ordered_ids(ordering, rev, zones, policies)
+    return dict(networks=baseline, zones=[z["name"] for z in zones.values()], policies=ordered)
+
+
+def _ordered_ids(ordering, rev, zones, policies):
     ordered, pairs = [], set()
     require(type(ordering) is list and len(ordering) == len(zones)**2, "ORDER_COVERAGE")
     for order in ordering:
@@ -104,7 +116,7 @@ def inventory(doc, protected, *, profile=None):
                         and rule["action"] in ("allow", "deny"), "POLICY_MISMATCH")
                 ordered.append(key)
     require(set(ordered) == set(policies), "MISSING_POLICY")
-    return dict(networks=baseline, zones=[z["name"] for z in zones.values()], policies=ordered)
+    return ordered
 
 
 @dataclass(frozen=True)
@@ -140,9 +152,7 @@ class Replay:
     def capture(self, *, closing_exception=False):
         require(not closing_exception or self.supervisor, "SUPERVISOR_ONLY")
         try:
-            raw = self.read()
-            require(type(raw) is bytes and 0 < len(raw) <= MAX_BYTES, "CAPTURE_SIZE")
-            data = json.loads(raw.decode("utf8"), object_pairs_hook=distinct)
+            data = _decode(self.read())
             native = self.pin.contract == unifi_network.CONTRACT
             common = "pin reader sequence observed_at revision networks zones policies ordering evidence"
             fields(data, common + (" info networkDetails networkReferences zoneRoles" if native else ""))
@@ -165,3 +175,122 @@ class Replay:
     def __call__(self):
         require(not self.supervisor, "SUPERVISOR_ONLY")
         return self.capture().observation
+
+
+# Diagnostics never implement Replay, emit observations or participate in dispatch.
+_RESOURCE_TYPES = ("CLIENT", "DEVICE", "STATIC_ROUTE", "OSPF_ROUTE", "NEXT_AI",
+                   "WIFI", "NAT_RULE", "SD_WAN", "WAN")
+_ORIGINS = ("USER_DEFINED", "SYSTEM_DEFINED", "DERIVED")
+
+
+class Reference(TypedDict):
+    count: int
+    ids: list[str] | None
+
+
+class Diagnostic(TypedDict):
+    mode: Literal["diagnostic_only"]
+    grantable: Literal[False]
+    site: str
+    revision: str
+    references: dict[str, dict[str, Reference]]
+    unresolved_members: dict[str, list[str]]
+    policies_by_origin: dict[str, dict[str, unifi_network.Policy]]
+    user_order: list[dict]
+
+
+def _references(body: dict) -> dict[str, Reference]:
+    fields(body, "referenceResources")
+    resources = body["referenceResources"]
+    require(type(resources) is list and len(resources) <= len(_RESOURCE_TYPES), "INVALID_REFERENCES")
+    result = {}
+    for row in resources:
+        supplied = "references" in row
+        fields(row, "resourceType referenceCount" + (" references" if supplied else ""))
+        kind, count = row["resourceType"], row["referenceCount"]
+        require(kind in _RESOURCE_TYPES and kind not in result and type(count) is int
+                and 0 < count < 2**31, "INVALID_REFERENCE_RESOURCE")
+        ids = None
+        if supplied:
+            items = row["references"]
+            require(type(items) is list and len(items) == count <= 4096, "REFERENCE_COVERAGE")
+            ids = []
+            for item in items:
+                fields(item, "referenceId")
+                ids.append(uid(item["referenceId"]))
+            require(len(set(ids)) == count, "DUPLICATE_REFERENCE")
+        result[kind] = Reference(count=count, ids=ids)
+    return result
+
+
+def _unresolved(networks: dict, zones: dict) -> dict[str, list[str]]:
+    tags, names = set(), set()
+    for row in networks.values():
+        fields(row, unifi_network.COMMON)
+        unifi_network.gateway_fields(row)
+        name = label(row["name"]).casefold()
+        require(row["vlanId"] not in tags and name not in names and uid(row["zoneId"]) in zones,
+                "NETWORK_MISMATCH")
+        tags.add(row["vlanId"])
+        names.add(name)
+    names.clear()
+    seen, unresolved = set(), {}
+    for zone_id, zone in zones.items():
+        fields(zone, "id name networkIds metadata")
+        unifi_network.origin(zone, "USER_DEFINED", "SYSTEM_DEFINED")
+        name = label(zone["name"]).casefold()
+        members = zone["networkIds"]
+        require(name not in names and type(members) is list and len(seen) + len(members) <= 4096,
+                "INVALID_ZONE")
+        names.add(name)
+        for member in members:
+            require(uid(member) not in seen, "DUPLICATE_MEMBERSHIP")
+            seen.add(member)
+            if member in networks:
+                require(networks[member]["zoneId"] == zone_id, "ZONE_MISMATCH")
+            else:
+                unresolved.setdefault(zone_id, []).append(member)
+    require(networks.keys() <= seen, "MISSING_MEMBERSHIP")
+    return unresolved
+
+
+def _diagnostic_policies(pages: list, revision: str, zones: dict) -> dict:
+    # Only diagnostics admit a single, explicitly empty policy page.
+    grouped = {origin: {} for origin in _ORIGINS}
+    if len(pages) == 1 and pages[0]["data"] == []:
+        page = pages[0]
+        require(all(type(page[k]) is int and page[k] == 0 for k in ("offset", "count", "totalCount"))
+                and type(page["limit"]) is int and 0 < page["limit"] <= 256, "INCOMPLETE_PAGE")
+        return grouped
+    for key, row in rows(pages, revision, 1024).items():
+        policy = unifi_network.simple_policy(row, *_ORIGINS)
+        require(policy["source"] in zones and policy["destination"] in zones, "UNKNOWN_POLICY_ZONE")
+        grouped[row["metadata"]["origin"]][key] = policy
+    return grouped
+
+
+def diagnose(raw: bytes, *, site: str) -> Diagnostic:
+    """Inspect one synthetic diagnostic envelope. No worker pin, profile or evidence."""
+    try:
+        doc = _decode(raw)
+        fields(doc, "contract revision info networks networkReferences zones policies ordering")
+        require(doc["contract"] == DIAGNOSTIC, "INVALID_DIAGNOSTIC")
+        uid(site)
+        rev = label(doc["revision"])
+        info = unifi_network.response(doc["info"], site, rev)
+        require(info == {"applicationVersion": unifi_network.VERSION}, "VERSION_MISMATCH")
+        networks = rows(unifi_network.pages(doc["networks"], site, rev, 256), rev, 256)
+        zones = rows(unifi_network.pages(doc["zones"], site, rev, 32), rev, 32)
+        unresolved = _unresolved(networks, zones)
+        reports = unifi_network.by_network(doc["networkReferences"], site, rev, networks)
+        references = {key: _references(body) for key, body in reports.items()}
+        grouped = _diagnostic_policies(unifi_network.pages(doc["policies"], site, rev, 1024), rev, zones)
+        pairs = unifi_network.order_pairs(doc["ordering"], site, rev, zones)
+        _ordered_ids(pairs, rev, zones, grouped["USER_DEFINED"])
+        return Diagnostic(mode="diagnostic_only", grantable=False, site=site, revision=rev,
+                          references=references, unresolved_members=unresolved,
+                          policies_by_origin=grouped, user_order=pairs)
+    except Hold:
+        raise
+    except (ValueError, TypeError, KeyError, RecursionError, OverflowError, IndexError):
+        raise Hold("INVALID_DIAGNOSTIC") from None

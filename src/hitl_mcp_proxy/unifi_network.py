@@ -59,17 +59,21 @@ def origin(row: dict, *allowed: str) -> None:
     require(row["metadata"]["origin"] in allowed, "UNSUPPORTED_ORIGIN")
 
 
+def gateway_fields(row: dict) -> None:
+    origin(row, "SYSTEM_DEFINED", "USER_DEFINED", "ORCHESTRATED")
+    tag = vid(row["vlanId"])
+    require(tag <= 4009 and row["default"] is (tag == 1) and type(row["enabled"]) is bool
+            and row["management"] == "GATEWAY", "UNSUPPORTED_NETWORK")
+
+
 def network(summary: dict, detail: dict, references: dict) -> Network:
     fields(references, "referenceResources")
     # Every defined resource has referenceCount >= 1, even without a list of IDs.
     require(references["referenceResources"] == [], "ACTIVE_DEPENDENCIES")
     fields(summary, COMMON)
     fields(detail, COMMON + " ipv4Configuration " + FLAGS)
-    for row in (summary, detail):
-        origin(row, "SYSTEM_DEFINED", "USER_DEFINED", "ORCHESTRATED")
-        tag = vid(row["vlanId"])
-        require(tag <= 4009 and row["default"] is (tag == 1) and type(row["enabled"]) is bool
-                and row["management"] == "GATEWAY", "UNSUPPORTED_NETWORK")
+    gateway_fields(summary)
+    gateway_fields(detail)
     require(all(summary[k] == detail[k] for k in summary), "NETWORK_DETAIL_MISMATCH")
     require(all(type(detail[k]) is bool for k in FLAGS.split()), "INVALID_NETWORK_FLAGS")
     config = detail["ipv4Configuration"]
@@ -79,7 +83,7 @@ def network(summary: dict, detail: dict, references: dict) -> Network:
             "UNSUPPORTED_SUBNET")
     subnet = IPv4Network((address, bits), strict=False)
     require(address not in (subnet.network_address, subnet.broadcast_address), "INVALID_GATEWAY")
-    return Network(id=summary["id"], name=summary["name"], vlanId=tag, subnet=str(subnet),
+    return Network(id=summary["id"], name=summary["name"], vlanId=summary["vlanId"], subnet=str(subnet),
                    firewallZoneId=summary["zoneId"], enabled=summary["enabled"])
 
 
@@ -104,9 +108,14 @@ def boundaries(roles: dict, zones: dict, networks: dict[str, Network], profile: 
 
 
 def policy(row: dict) -> Policy:
+    return simple_policy(row, "USER_DEFINED")
+
+
+def simple_policy(row: dict, *allowed_origins: str) -> Policy:
+    """Decode a simple rule within the caller's explicit set of origins."""
     fields(row, "id name index source destination action metadata enabled ipProtocolScope "
                 "loggingEnabled reportFlowEnabled")
-    origin(row, "USER_DEFINED")
+    origin(row, *allowed_origins)
     label(row["name"])
     fields(row["source"], "zoneId")
     fields(row["destination"], "zoneId")
@@ -134,7 +143,10 @@ def translate(doc: dict, profile: dict, networks: dict, zones: dict, policies: d
     baseline = {k: network(row, details[k], references[k]) for k, row in networks.items()}
     mapped = boundaries(doc["zoneRoles"], zones, baseline, profile)
     rules = {k: policy(row) for k, row in policies.items()}
-    frames = doc["ordering"]
+    return baseline, mapped, rules, order_pairs(doc["ordering"], site, revision, zones)
+
+
+def order_pairs(frames: list, site: str, revision: str, zones: dict) -> list[dict]:
     require(type(frames) is list and len(frames) == len(zones)**2, "ORDER_COVERAGE")
     ordering = []
     for frame in frames:
@@ -144,4 +156,4 @@ def translate(doc: dict, profile: dict, networks: dict, zones: dict, policies: d
         fields(groups, "beforeSystemDefined afterSystemDefined")
         ordering.append(dict(groups, revision=revision, source=frame["sourceFirewallZoneId"],
                              destination=frame["destinationFirewallZoneId"]))
-    return baseline, mapped, rules, ordering
+    return ordering

@@ -92,6 +92,43 @@ Use fixture labels and canonical UUIDs. Retain the existing independent `evidenc
 
 On a context, coverage, field or version error, inspect the synthetic producer against the pinned contract. Hold on missing evidence, dependencies or unsupported shapes. Preserve original inputs, approvals and recovery receipts. A new exercise needs a fresh complete capture, updated inventory digest and new review. Never reuse approvals across changes. Live compatibility, conditional writes, empty-zone behavior, independent recovery and adoption of any expanded privilege need separate qualification.
 
+### Read-only diagnostics for Network 11.1.69
+
+Use `hitl_mcp_proxy.unifi_replay.diagnose(raw, site=synthetic_uuid)` in an isolated Python test harness. It accepts bytes only. It has no worker configuration, MCP tool, network connection, credential or grant path. Even an empty finding set has `mode="diagnostic_only"` and `grantable=False`. A diagnostic cannot establish a complete site inventory, effective policy, device identity, safe rollback or permission to proceed.
+
+The exact envelope has `contract` set to `unifi-network-11.1.69-diagnostic-v1`, plus `revision info networks networkReferences zones policies ordering`. Use the same response frames as the rehearsal above, with synthetic UUIDs and fixture labels. Exclude worker pins, network details, independent evidence and role bindings. The example builders in `tests/test_unifi_diagnostic.py` create both a clean case and a larger case.
+
+- Supply one report for every gateway overview, even when `referenceResources` is empty. The result groups references by network UUID and resource type. Count-only entries have `ids=None`. A supplied list requires exactly the reported number of distinct canonical UUIDs. Positive counts fit signed 32-bit integers. The local limit per list is 4,096 IDs. A positive count remains a dependency, regardless of ID availability.
+- Supply every zone and its members. Gateway overviews still require matching zone IDs. Each member may occur once across all zones. Unmatched IDs appear in `unresolved_members` by zone. They can indicate missing networks or other membership types. Do not infer a WAN, VPN, trust role or access path. Resolve independently before assessing a change.
+- The `policies_by_origin` maps separate USER_DEFINED, SYSTEM_DEFINED and DERIVED. Only user rules occur in `user_order`. Supply both groups for every directed pair, including self, empty pairs and disabled rules. Missing, repeated or misplaced user IDs and any system or derived ID in these lists stop the read. Map iteration and policy index cannot establish system or derived ordering. A policy-free capture requires one explicit page with zero offset, total and count, empty data and a positive limit.
+- Keep the entire capture within four MiB, with 1–256 networks, 1–32 zones, up to 4,096 total memberships and 0–1,024 policies. Each page limit is 1–256. These are local ceilings. Pair count grows with the square of zone count. The byte ceiling can apply first. The large regression case uses 12 zones, 144 pairs, 22 networks and 450 policies across nine pages.
+
+Only the simple IPv4 actions above are represented. Unsupported management types, additional fields, nested scopes, schedules and unsupported actions stop the read. Preserve the input and record the hold code. Do not filter out offending records to get a result. The qualification reader still requires its original six roles, empty references, user policies only and all independent evidence.
+
+From the checkout with the package and test dependencies available, run `python -B -m pytest tests/test_unifi_diagnostic.py`. For a minimal worker rejection example, run this from the checkout in the same isolated test environment.
+
+```python
+import sys
+sys.path.insert(0, "tests")
+from test_unifi_diagnostic import example, inspect
+from test_unifi_network import responses
+from test_unifi_replay import encode
+from hitl_mcp_proxy.unifi_plan import Hold
+from hitl_mcp_proxy.unifi_replay import Replay
+
+profile, pin, _ = responses()
+report = inspect(example())
+assert report["grantable"] is False
+try:
+    Replay(pin, profile, lambda: encode(report), lambda: 1000)()
+except Hold as exc:
+    assert str(exc) == "INVALID_FIELDS"
+else:
+    raise AssertionError("diagnostic reached the replay worker")
+```
+
+The automated worker test also supplies the correct file digest to the inventory handler, wraps each payload as a normalized observation and checks the qualification worker's inventory, preview and resolution methods. The rejection depends on the closed contracts and remains in force for both clean and occupied examples.
+
 ### Interrupted replay recovery
 
 Run `python -B -m pytest tests/test_unifi_recovery.py` in the isolated development environment. This is a library-only rehearsal using synthetic time. The normalized fixture CLI remains a separate single check. The replay test uses independent processes, a disposable SQLite model and synthetic controller captures. The observer opens an existing store only. It has no ledger client, signing key, RPC method or controller connection.
