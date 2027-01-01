@@ -29,7 +29,7 @@ from test_unifi_fixture import sample
 
 
 @pytest.fixture
-def lab(portal, tmp_path):
+def lab(portal, tmp_path, monkeypatch):
     app, get = portal
     rp = app.policy.portal_fqdn
     origin = "https://" + rp
@@ -42,6 +42,9 @@ def lab(portal, tmp_path):
     trust = TrustBundle(2, "primary", rp, (origin,), {cid: cred}, {}, {"ledger-v1": lk.public_key()},
                         {"unifi": wk.public_key()})
     now = [int(time.time())]
+    # Keep the portal's grant timestamp on the same simulated clock as the
+    # ledger and worker, even across a real second boundary during review.
+    monkeypatch.setattr("enclave_approval.change_sessions.time", SimpleNamespace(time=lambda: now[0]))
     freeze = tmp_path / "FREEZE"
     store = LedgerStore(tmp_path / "ledger.db", trust=trust, ledger_priv_key=lk,
                         require_resolutions=True, freeze_file=freeze, clock=lambda: now[0])
@@ -97,7 +100,9 @@ def test_end_to_end(lab):
     assert row["steps"][0]["params"]["plan_digest"] == step["params"]["plan_digest"]
     assert lab.call("run_step", args)["code"] == "STEP_NOT_READY"
     assert lab.call("unifi_evidence", {"cs_id": cs})["code"] == "NO_STARTED_ATTEMPT"
+    lab.now[0] += 10
     lab.approve(cs)
+    assert lab.read(cs)["first_issued_at"] == lab.now[0]
     assert lab.call("wait", {"cs_id": cs, "timeout_seconds": 1})["state"] == "ACTIVE"
     assert not lab.call("amend", dict(cs_id=cs, steps=[step], from_step=1, reason="replace"))["ok"]
     lab.gateway.workers["unifi"] = lab.worker()
