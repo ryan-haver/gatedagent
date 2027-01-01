@@ -82,7 +82,7 @@ def validate_profile(p):
     return net
 
 
-def validate_observation(p, obs, now):
+def validate_observation(p, obs, now, *, closing_exception=False):
     net = validate_profile(p)
     fields(obs, "site revision observed_at networks prefixes routes reservations clients zones policies trunks "
                 "checks host dependencies endpoints")
@@ -92,6 +92,8 @@ def validate_observation(p, obs, now):
     require(type(stamp) is int and 0 <= now - stamp < FRESH_SECONDS, "STALE_SNAPSHOT")
     fields(obs["checks"], " ".join(CHECKS))
     for check in CHECKS:
+        if closing_exception and check == "management" and obs["checks"][check] is False:
+            continue
         require(obs["checks"][check] is True, "MISSING_" + check.upper())
     require(type(obs["networks"]) is list and 0 < len(obs["networks"]) <= 256, "INCOMPLETE_NETWORKS")
     seen = set()

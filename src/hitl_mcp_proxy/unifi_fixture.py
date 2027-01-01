@@ -5,6 +5,7 @@ import sqlite3
 import time
 
 from hitl_core.canonical import canonical_json
+from .unifi_replay import Replay
 from .unifi_plan import (ALLOW_SECONDS, BOUNDARIES, FRESH_SECONDS, RECOVERY_SECONDS, Hold, digest, image, plan,
                          require, validate_observation, validate_profile)
 
@@ -33,14 +34,21 @@ class Fixture:
         validate_profile(profile)
         self.path, self.profile, self.observe = path, profile, observe
         self.clock, self.hook = clock, hook
+        self.replay = observe if isinstance(observe, Replay) else None
+        if self.replay:
+            require(self.replay.pin.profile == digest(profile), "PROFILE_MISMATCH")
         with self.transaction() as db:
             db.execute("CREATE TABLE IF NOT EXISTS unifi_fixture (id INTEGER PRIMARY KEY CHECK(id=1), "
                        "profile TEXT, generation INTEGER, owned TEXT, lease TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS unifi_receipts (attempt TEXT PRIMARY KEY, "
                        "plan TEXT UNIQUE, checkpoint TEXT, checksum TEXT, status TEXT, verification TEXT, recovery TEXT)")
-            db.execute("INSERT OR IGNORE INTO unifi_fixture VALUES (1,?,0,'{}',NULL)", (digest(profile),))
-            require(db.execute("SELECT profile FROM unifi_fixture").fetchone()[0] == digest(profile),
-                    "PROFILE_MISMATCH")
+            db.execute("INSERT OR IGNORE INTO unifi_fixture VALUES (1,?,0,'{}',NULL)", (self._identity(),))
+            self._state(db)
+
+    def _identity(self):
+        # Preserve the original normalized fixture ID. Never downgrade a replay on reopen.
+        return (digest({"profile": self.profile, "pin": self.replay.identity})
+                if self.replay else digest(self.profile))
 
     @contextmanager
     def transaction(self):
@@ -56,7 +64,7 @@ class Fixture:
 
     def _state(self, db):
         row = db.execute("SELECT * FROM unifi_fixture WHERE id=1").fetchone()
-        require(row["profile"] == digest(self.profile), "PROFILE_MISMATCH")
+        require(row["profile"] == self._identity(), "PROFILE_MISMATCH")
         return {"generation": row["generation"], "owned": json.loads(row["owned"])}, row["lease"]
 
     def inspect(self, operation=None):
@@ -157,13 +165,41 @@ class Fixture:
         with self.transaction() as db:
             return self._evidence(db, attempt)
 
-    def supervise(self, *, failure=None):
+    def recovery_ticket(self):
+        """Local, read-only handoff to the replay supervisor. No execution authority."""
+        require(self.replay is not None and self.replay.supervisor, "SUPERVISOR_REQUIRED")
+        with self.transaction() as db:
+            _, lease = self._state(db)
+            require(lease is not None, "NO_ACTIVE_LEASE")
+            cp, _ = self._checkpoint(db, lease)
+            return dict(attempt=lease, checkpoint=digest(cp), deadline=cp["deadline"], armed_at=cp["armed_at"])
+
+    def wait_for_recovery(self, *, sleep=time.sleep, monotonic=time.monotonic):
+        """One foreground wait on the independent test reader. Never schedule or renew."""
+        ticket = self.recovery_ticket()
+        remaining = ticket["deadline"] - self.clock()
+        require(remaining <= ticket["deadline"] - ticket["armed_at"] <= RECOVERY_SECONDS, "CLOCK_REGRESSION")
+        if remaining > 0:
+            start = monotonic()
+            sleep(remaining)
+            require(monotonic() - start >= remaining and self.clock() >= ticket["deadline"],
+                    "TIMER_UNCONFIRMED")
+        return self.supervise(ticket=ticket)
+
+    def supervise(self, *, failure=None, ticket=None):
         """Independent fixture supervisor tick. Never invoked by an agent tool."""
         with self.transaction() as db:
             state, lease = self._state(db)
             if not lease:
                 return "CLEAR"
             cp, status = self._checkpoint(db, lease)
+            if self.replay:
+                if not self.replay.supervisor or failure is not None:
+                    return "SUPERVISOR_REQUIRED"
+                if ticket != dict(attempt=lease, checkpoint=digest(cp), deadline=cp["deadline"], armed_at=cp["armed_at"]):
+                    return "STALE_TICKET"
+            elif ticket is not None:
+                return "STALE_TICKET"
             if failure is not None and failure != lease:
                 return "DIFFERENT_ATTEMPT"
             if status == "HOLD":
@@ -172,7 +208,13 @@ class Fixture:
                 return "ARMED"
             # Never restore the entire baseline. Changes to unrelated rows survive.
             try:
-                obs = self.observe()
+                if self.replay:
+                    first = self.replay.capture(closing_exception=cp["operation"] in ("open_test", "close_test"))
+                    obs = first.observation
+                    require(cp["deadline"] <= obs["observed_at"] <= self.clock()
+                            and self.clock() - obs["observed_at"] < FRESH_SECONDS, "STALE_RECOVERY")
+                else:
+                    obs = self.observe()
                 stamp = obs["observed_at"]
                 require(type(stamp) is int and cp["armed_at"] <= stamp <= self.clock()
                         and self.clock() - stamp < FRESH_SECONDS
@@ -196,7 +238,14 @@ class Fixture:
                     self._write(db, cp["inverse"])
                 restored, _ = self._state(db)
                 require(digest(restored["owned"]) == digest(cp["inverse"]), "INVERSE_UNCONFIRMED")
-                final = self.observe()
+                if self.replay:
+                    applied_at = self.clock()
+                    last = self.replay.capture()
+                    final = last.observation
+                    require(last.sequence > first.sequence and final["observed_at"] > max(stamp, applied_at)
+                            and last.background == first.background, "READBACK_NOT_INDEPENDENT")
+                else:
+                    final = self.observe()
                 validate_observation(self.profile, final, self.clock())
                 require(not restored["owned"].get("allows") and final["policies"] == obs["policies"]
                         and final["host"] == obs["host"] and final["trunks"] == obs["trunks"],
@@ -205,7 +254,8 @@ class Fixture:
                 db.execute("UPDATE unifi_receipts SET status='HOLD' WHERE attempt IN (?,?)", (lease, cp["previous"]))
                 return "HOLD"
             db.execute("UPDATE unifi_receipts SET status='RECOVERED',recovery=? WHERE attempt IN (?,?)",
-                       (digest({"restored": restored, "at": self.clock(), "readback": final}), lease, cp["previous"]))
+                       (digest({"restored": restored, "at": self.clock(), "before": obs, "readback": final}),
+                        lease, cp["previous"]))
             db.execute("UPDATE unifi_fixture SET lease=NULL WHERE id=1")
             return "RECOVERED"
 
