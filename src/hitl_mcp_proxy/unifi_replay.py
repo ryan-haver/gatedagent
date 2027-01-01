@@ -4,6 +4,7 @@ import json
 from uuid import UUID
 
 from hitl_core.canonical import b64url_encode
+from . import unifi_network
 from .unifi_plan import Hold, digest, fields, label, private, require, validate_observation, vid
 
 # A v1 replay shape, not an assertion about a deployed API or an export format.
@@ -44,12 +45,22 @@ def rows(pages, revision, limit):
     return indexed
 
 
-def inventory(doc, protected):
+def inventory(doc, protected, *, profile=None):
     """Check a closed projection of network details, zones and ordered user rules."""
     rev = label(doc["revision"])
-    networks = rows(doc["networks"], rev, 256)
-    zones = rows(doc["zones"], rev, 32)
-    policies = rows(doc["policies"], rev, 1024)
+
+    def collection(name, limit):
+        pages = doc[name]
+        if profile is not None:
+            pages = unifi_network.pages(pages, profile["site"], rev, limit)
+        return rows(pages, rev, limit)
+
+    networks = collection("networks", 256)
+    zones = collection("zones", 32)
+    policies = collection("policies", 1024)
+    ordering = doc["ordering"]
+    if profile is not None:
+        networks, zones, policies, ordering = unifi_network.translate(doc, profile, networks, zones, policies)
     membership, names, tags, prefixes = set(), set(), set(), []
     for zone_id, zone in zones.items():
         fields(zone, "id name networkIds")
@@ -76,8 +87,8 @@ def inventory(doc, protected):
         baseline.append(dict(name=name, vlan=tag, subnet=str(net)))
 
     ordered, pairs = [], set()
-    require(type(doc["ordering"]) is list and len(doc["ordering"]) == len(zones)**2, "ORDER_COVERAGE")
-    for order in doc["ordering"]:
+    require(type(ordering) is list and len(ordering) == len(zones)**2, "ORDER_COVERAGE")
+    for order in ordering:
         fields(order, "revision source destination beforeSystemDefined afterSystemDefined")
         pair = uid(order["source"]), uid(order["destination"])
         require(order["revision"] == rev and pair not in pairs and all(z in zones for z in pair),
@@ -116,7 +127,9 @@ class Replay:
     """Operator-owned source returns bounded JSON bytes for one complete observation."""
     def __init__(self, pin: Pin, profile, read, clock, *, supervisor=False):
         require(type(pin) is Pin and uid(pin.site) == profile["site"] and pin.profile == digest(profile)
-                and pin.contract == CONTRACT and label(pin.version) and label(pin.build), "INVALID_PIN")
+                and (pin.contract == CONTRACT or
+                     (pin.contract == unifi_network.CONTRACT and pin.version == unifi_network.VERSION))
+                and label(pin.version) and label(pin.build), "INVALID_PIN")
         self.pin, self.profile, self.read, self.clock = pin, profile, read, clock
         self.supervisor = supervisor
 
@@ -130,17 +143,19 @@ class Replay:
             raw = self.read()
             require(type(raw) is bytes and 0 < len(raw) <= MAX_BYTES, "CAPTURE_SIZE")
             data = json.loads(raw.decode("utf8"), object_pairs_hook=distinct)
-            fields(data, "pin reader sequence observed_at revision networks zones policies ordering evidence")
+            native = self.pin.contract == unifi_network.CONTRACT
+            common = "pin reader sequence observed_at revision networks zones policies ordering evidence"
+            fields(data, common + (" info networkDetails networkReferences zoneRoles" if native else ""))
             require(data["pin"] == asdict(self.pin) and digest(self.profile) == self.pin.profile
                     and data["reader"] == ("supervisor" if self.supervisor else "worker")
                     and type(data["sequence"]) is int and data["sequence"] > 0, "CAPTURE_IDENTITY")
             proof = data["evidence"]
             fields(proof, "prefixes routes reservations clients trunks host dependencies endpoints checks")
-            obs = dict(proof, **inventory(data, self.profile["protected"]), site=self.pin.site,
-                       observed_at=data["observed_at"],
-                       revision="replay." + b64url_encode(bytes.fromhex(digest(data))))
-            validate_observation(self.profile, obs, self.clock(), closing_exception=closing_exception)
+            revision = "replay." + b64url_encode(bytes.fromhex(digest(data)))
             background = digest({k: v for k, v in data.items() if k not in ("reader", "observed_at", "sequence")})
+            state = inventory(data, self.profile["protected"], profile=self.profile if native else None)
+            obs = dict(proof, **state, site=self.pin.site, observed_at=data["observed_at"], revision=revision)
+            validate_observation(self.profile, obs, self.clock(), closing_exception=closing_exception)
             return Capture(obs, data["sequence"], background)
         except Hold:
             raise

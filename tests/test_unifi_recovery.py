@@ -25,8 +25,12 @@ def interrupt(stage):
 
 @pytest.fixture
 def site(tmp_path):
+    return make_site(tmp_path, transcript)
+
+
+def make_site(tmp_path, capture_factory):
     now = [1000]
-    p, pin, doc = transcript(now[0])
+    p, pin, doc = capture_factory(now[0])
     path = tmp_path / "controller.db"
 
     def clock():

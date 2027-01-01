@@ -55,6 +55,19 @@ Review amendments. Bind pending proof to the checkpoint, lease, expected target 
 
 Readback coverage includes changed zone membership, directional rule ordering, enabled state and active dependencies both before and after a covered inverse. Use the documented [network references](https://developer.ui.com/network/v11.1.69/getnetworkreferences), [zone membership](https://developer.ui.com/network/v11.1.69/getfirewallzone) and [firewall resources](https://developer.ui.com/network/v11.1.69/firewall) as review references. Treat fixture dependencies as a synthetic projection only. Assume neither empty-zone creation nor conditional deletion support.
 
+## Network 11.1.69 read compatibility • isolated candidate
+
+Base `818e83c` stays pinned alongside `398757e`. One independently reviewed milestone on a separate branch. No transport, new tool, live data, private integration, service, deployment, authorization change or publication.
+
+1. Compare the official versioned OpenAPI response definitions for info, network overview and detail, network references, zones, policies and directed ordering with the normalized fixture. Document directly observed fields, derived values and outstanding independent evidence. Require independent architecture review before implementation.
+2. Opt in by exact contract and version in the existing operator pin. Require closed, synthetic response bodies with separate site, exercise revision and request context. Join each gateway-managed overview by UUID to one matching static IPv4 detail and one reference report. Reject unrepresented variants, conflicting fields, missing coverage, ambiguous subnets and any positive reference count. Require independently supplied boundary roles and check both raw names and memberships.
+3. Accept a narrow, explicit user policy subset and verify complete directional ordering including self pairs. Reuse existing pagination, projected inventory, evidence checks and replay identity. Bind every original field and context into drift checks. Keep legacy fixtures separate. No inference of completeness, effective policy, controller revision or rollback semantics from response structure.
+4. Exercise malformed and incomplete bodies, mixed scope, identity and grouping, inventory-only startup and calls, approved execution drift, recovery and old fixtures. Document the field map, exact envelope, limits and operator troubleshooting. Independently review the diff, address findings, run public hygiene and regression tests, then hand off a local candidate hash. Live qualification stays closed.
+
+Review amendments. Require exact equality of the network UUID sets, matching shared values and types, one distinct zone per boundary and the management VLAN in its designated zone. Preserve disabled rules and both order groups in the raw evidence. Verify both approval and recovery drift on data omitted from the projection, including after observer restart. No contract fallback.
+
+Precommit review amendment. Iterate boundary roles in fixture order. Changing only the order of JSON object keys must preserve the observation and both digests.
+
 ## Explicit exclusions
 
 DHCP and port/trunk changes, host bridge changes, NAT, WAN, cross-site administration, DNS, offsite access, device enrollment, app permissions, general rule editing, arbitrary destination ports, system zone changes and wholesale restore remain unavailable. No guest is connected by this module. Main application attachments require new review. The independent recovery supervisor is a fixture interface, not an installed timer. A real supervisor must be demonstrated independently of the controller and broker before any live qualification.
