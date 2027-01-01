@@ -129,6 +129,41 @@ else:
 
 The automated worker test also supplies the correct file digest to the inventory handler, wraps each payload as a normalized observation and checks the qualification worker's inventory, preview and resolution methods. The rejection depends on the closed contracts and remains in force for both clean and occupied examples.
 
+### Injected site inventory for Network 11.1.69
+
+Use the public Python reader for an **offline diagnostic review**. No HTTP implementation, credentials, service configuration, broker route or MCP tool is supplied. The caller is a trusted test harness. Supply synthetic data only. Run `python -B -m pytest tests/test_unifi_site.py` or try this from the checkout with the test dependencies available.
+
+```python
+import sys
+sys.path.insert(0, "tests")
+from hitl_mcp_proxy.unifi_site import read_site
+from test_unifi_site import SyntheticGet, SITE
+
+review = read_site(SyntheticGet(scale=True), site=SITE, page_size=50)
+assert review["status"] == "HOLD" and review["grantable"] is False
+assert review["coverage"]["directed_pairs"] == 144
+assert review["coverage"]["policies"] == 447
+print(review["coverage"], review["holds"])
+```
+
+The callback signature is `get(request: Request) -> Reply`. The frozen request has `method="GET"`, a relative `path` beginning with `/v1/` and a `query` tuple of name/value pairs. Return `Reply(request, 200, body_bytes)` with that exact request instance and UTF-8 JSON. The callback owns response correlation, bounded reading and timeouts. The library validates the returned bytes. Object identity detects swapped envelopes only. It cannot authenticate a body or enforce the behavior of arbitrary injected Python code.
+
+On each of two passes, the reader requires matching [application info](https://developer.ui.com/network/v11.1.69/getinfo) at `/v1/info`. All other paths are relative to `/v1/sites/{siteId}/` for the supplied canonical UUID.
+
+| GET path | Coverage |
+|---|---|
+| [networks](https://developer.ui.com/network/v11.1.69/getnetworksoverviewpage), [firewall/zones](https://developer.ui.com/network/v11.1.69/getfirewallzones), [firewall/policies](https://developer.ui.com/network/v11.1.69/getfirewallpolicies) | Unfiltered pages with integer offset and limit. Local page size 1–200, default 50. Require full intermediate pages, a correctly sized last page, consistent totals and unique IDs. |
+| [networks/{networkId}](https://developer.ui.com/network/v11.1.69/getnetworkdetails) and [networks/{networkId}/references](https://developer.ui.com/network/v11.1.69/getnetworkreferences) | One matching gateway detail and one reference report per overview. Require disjoint private IPv4 prefixes. Preserve count-only and ID-bearing dependencies. |
+| [firewall/policies/ordering](https://developer.ui.com/network/v11.1.69/getfirewallpolicyordering) | Every directed pair via sourceFirewallZoneId and destinationFirewallZoneId, including self and empty groups. Check user-defined order only. |
+
+Use the shape and collection limits above. Additional local ceilings are one MiB per reply, four MiB of raw replies per pass, four MiB for the assembled diagnostic envelope and 2,849 calls per pass. No retries. The 12-zone sample has 22 networks, 447 policies, nine policy pages and 144 pairs. At page size 50 it makes 200 calls per pass, 400 total. These counts describe the synthetic example only.
+
+**Review contract.** The dict contains mode, grantable, status, holds, version, sample_digest, coverage, networks, zones and diagnostic. Coverage counts networks, details, reference_reports, zones, policies, directed_pairs, network_pages, zone_pages, policy_pages and requests_per_pass. Networks are keyed by UUID with id, name, vlanId, subnet, firewallZoneId, enabled, gateway and flags. Zones retain their validated rows by UUID. The nested diagnostic is the existing `diagnose` result with a synthetic `sample` grouping label. The sample digest covers the ordered GET paths, queries, statuses and complete canonical bodies, including flags outside the summary. Different JSON object key order is immaterial. Equal reads cannot prove an atomic snapshot, authenticity or freshness.
+
+All reviews carry UNQUALIFIED_SITE and EFFECTIVE_POLICY_UNVERIFIED. Additional holds flag unresolved members, active dependencies and a zone count outside the six qualification roles. Six zones alone cannot prove role bindings. Compare network and membership coverage with independent allocation, device binding and trunk evidence in the owning integration. Never treat missing evidence or a clean review as permission.
+
+**Failed reads.** A raised `Hold` returns no partial review. For SITE_TRANSPORT, SITE_STATUS or SITE_CORRELATION check the synthetic callback and request identity. For PAGE_CONTEXT, INCOMPLETE_PAGE or SITE_READ_LIMIT inspect pagination and size limits. For VERSION_MISMATCH, shape errors or unknown fields preserve the input and stop. For SITE_DRIFT reconcile the two samples before repeating the entire exercise. Never drop a row, substitute an empty response, combine partial passes or convert the report into worker evidence.
+
 ### Interrupted replay recovery
 
 Run `python -B -m pytest tests/test_unifi_recovery.py` in the isolated development environment. This is a library-only rehearsal using synthetic time. The normalized fixture CLI remains a separate single check. The replay test uses independent processes, a disposable SQLite model and synthetic controller captures. The observer opens an existing store only. It has no ledger client, signing key, RPC method or controller connection.

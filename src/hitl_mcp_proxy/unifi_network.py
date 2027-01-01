@@ -70,6 +70,11 @@ def network(summary: dict, detail: dict, references: dict) -> Network:
     fields(references, "referenceResources")
     # Every defined resource has referenceCount >= 1, even without a list of IDs.
     require(references["referenceResources"] == [], "ACTIVE_DEPENDENCIES")
+    return gateway_detail(summary, detail)
+
+
+def gateway_detail(summary: dict, detail: dict) -> Network:
+    """Join only the two network bodies. Reference coverage is a separate check."""
     fields(summary, COMMON)
     fields(detail, COMMON + " ipv4Configuration " + FLAGS)
     gateway_fields(summary)

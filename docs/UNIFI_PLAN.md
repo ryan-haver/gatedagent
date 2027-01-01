@@ -81,6 +81,17 @@ Review amendments. Bound unresolved members and ID lists. Validate both zone IDs
 
 Scale acceptance. Exercise a generic 12-zone, 144-pair, 22-network and 450-policy capture with mixed origins, pagination and references. Confirm diagnostic output cannot enter qualification. Use no site inventory.
 
+## Injected site inventory for Network 11.1.69
+
+Base `723c128` remains available for independent testing. One local public milestone, with design and implementation review. Keep all pins, worker and MCP contracts, approvals and six qualification roles unchanged. Only the trusted Python harness can inject a synthetic GET callable. No provider, credential, socket, scheduler, deployment, publishing or private repository work.
+
+1. Define immutable GET request and correlated reply envelopes with fixed relative resource paths and typed queries. Accept a canonical site UUID and bounded page size. Verify the documented version first. Reject wrong requests, non-200 responses, malformed or oversized JSON, duplicate keys and transport failures with stable hold codes. Never forward exception detail or caller-defined routes.
+2. Fetch every unfiltered network, zone and policy page with exact offset, limit, count, stable totals and unique IDs. Require every network's matching gateway detail and reference response, plus ordering for every directed zone pair including self and empty pairs. Reuse strict detail and diagnostic validators. No normalization that drops unsupported rows or guesses missing values.
+3. Compare two complete bounded passes using canonical digests over all requests and bodies, including fields outside the projection. Hold on drift. Equal samples cannot prove atomicity. Return only a non-grantable review with explicit counts, projected networks, zones, reference and policy diagnostics, pair coverage, digest and holds for unknowns. Preserve positive dependencies and unresolved members. Even a clean review stays on hold.
+4. Exercise synthetic 12-zone coverage with 144 pairs, 22 networks, mixed origins, partial last pages, malformed and interrupted reads, differing samples, missing or unsupported data and worker refusal. Document the callable, limits, evidence gaps and example. Independently review, recheck findings, run regression and hygiene, and hand off a local candidate only.
+
+Review amendments. Require exact limits and full intermediate pages. Bound every response, each pass and request count. Extract shared detail checks without weakening qualification's empty-reference requirement. Validate private prefixes and inter-network overlaps. Bind the full ordered request and response stream to both samples. Test sanitized callback failures, wrong correlation, late failure, unprojected drift and worker rejection with matching hashes.
+
 ## Explicit exclusions
 
 DHCP and port/trunk changes, host bridge changes, NAT, WAN, cross-site administration, DNS, offsite access, device enrollment, app permissions, general rule editing, arbitrary destination ports, system zone changes and wholesale restore remain unavailable. No guest is connected by this module. Main application attachments require new review. The independent recovery supervisor is a fixture interface, not an installed timer. A real supervisor must be demonstrated independently of the controller and broker before any live qualification.

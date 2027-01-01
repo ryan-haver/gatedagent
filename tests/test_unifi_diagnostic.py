@@ -24,7 +24,7 @@ def inspect(doc):
     return diagnose(encode(doc), site=key(1))
 
 
-def large():
+def large(policy_count=450):
     doc = example()
 
     def frame(body, **context):
@@ -53,7 +53,7 @@ def large():
     ordering = [frame(dict(orderedFirewallPolicyIds=dict(beforeSystemDefined=[], afterSystemDefined=[])),
                       sourceFirewallZoneId=a, destinationFirewallZoneId=b) for a, b in pairs]
     rules = []
-    for i in range(450):
+    for i in range(policy_count):
         source, dest = pairs[i % len(pairs)]
         origin = "USER_DEFINED" if i < 300 else ("SYSTEM_DEFINED" if i < 400 else "DERIVED")
         rule = dict(doc["policies"][0]["body"]["data"][0], id=key(1000+i), index=i,
@@ -212,14 +212,19 @@ def test_bounded_diagnostic():
 
 @pytest.mark.parametrize("factory", [example, large])
 def test_worker_rejects_diagnostic_even_with_matching_digest(tmp_path, factory):
-    profile, pin, replay = responses()
+    _, _, replay = responses()
     doc = factory()
     report = inspect(doc)
-    clock = lambda: 1000
     with pytest.raises(Hold):
         inspect(replay)
     assert not report["grantable"]
-    for payload in (doc, report):
+    assert_worker_refusal(tmp_path, doc, report)
+
+
+def assert_worker_refusal(tmp_path, *payloads):
+    profile, pin, _ = responses()
+    clock = lambda: 1000
+    for payload in payloads:
         data = encode(payload)
         path = tmp_path / "inventory.replay.json"
         path.write_bytes(data)
