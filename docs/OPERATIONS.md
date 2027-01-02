@@ -46,6 +46,17 @@ With no configured hubs the approval ledger retains events locally without creat
 
 ## Execution recovery and compatibility
 
+For ordered-session history, use the [owner's passive inspection procedure](TERMINAL_SESSIONS.md#passive-snapshot-inspection) on an approved offline snapshot. Status and list handlers can reap deadlines. The inspection report is always on hold and cannot settle an attempt.
+
+### Separate infrastructure readiness decisions
+
+| Path | Public capability | Evidence and owner decisions before activation |
+|---|---|---|
+| Network inventory and qualification | [Synthetic diagnostics and fixture qualification](UNIFI.md). The injected reader has no HTTP implementation. Legacy list and detail observations cannot establish effective rule ordering or complete references. | Approve a site-bound read route and independently verify every directed pair, references, effective isolation and actual network coverage. Resolve unsupported shapes and role mappings. Separately approve exact effects and supervised recovery before any change. |
+| Disposable guest lifecycle | The ledger recognizes a virtualization worker identity. The shared policy helper includes start and stop checks and container-specific destruction checks. These provide no qualified virtual machine lifecycle or seed media handler. | Review a separate isolated handler for the exact stopped source, independent clone, constrained local storage, sanitized state, no inherited connectivity or credentials, exclusive durable target lease and ownership proof. Bind each lifecycle operation and each media stage, attachment and removal to a separate reviewed effect and readback. Verify stopped state before destruction. Retain the lease and hold on ambiguous outcomes. |
+
+For both paths, keep the existing authority and worker scope unchanged. Require independent review of the handler and its failure recovery, explicit authorization for trust changes, and the applicable human approval tier for each action. Rehearse interruption and lost replies without retrying a mutation. A passive history report cannot substitute for handler evidence.
+
 For journal clients, migrate checks of the old reporting-only `ok` to `reported`. The new `ok` requires confirmed execution. Compare `execution_outcome` with the server's `outcome`. A known failure may be fully reported. If `requires_readback` is true, freeze dependent steps and have the service owner establish the actual effect independently.
 
 Run `gatedagent-claim` with the original protected journal, VIP, TLS name and token file. Use `status` for inspection and `reconcile` to resolve outstanding reports. A confirmed `ABORTED_BEFORE_EXEC` requires checking all broker records and the original plan, then retiring the original before proposing a new ID for fresh approval. Never re-execute an ambiguous or started attempt. Follow the [ordered worker recovery procedure](SESSION_PILOT.md#recovery). Ordered workers should first redeliver persisted completions. Only `STARTED` and `OUTCOME_UNKNOWN` attempts qualify for independent outcome readback via `deliver_reconciliation`. Preserve [unresolved reservations and undecided epochs](TERMINAL_SESSIONS.md) for owner review.

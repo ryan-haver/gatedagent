@@ -51,6 +51,11 @@ def _cmd_export_trust(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_inspect_history(args: argparse.Namespace) -> int:
+    from hitl_ledger.inspection import inspect_command
+    return inspect_command(args)
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="hitl", description="Sovereign HITL cryptographic verification CLI")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -59,6 +64,14 @@ def main(argv: list[str] | None = None) -> int:
     pv.add_argument("bundle", help="Path to .hitl.json file")
     pv.add_argument("--trust", required=True, help="Path to root-owned trust.json")
     pv.set_defaults(func=_cmd_verify)
+
+    history = sub.add_parser("inspect-history", allow_abbrev=False,
+                             help="Inspect a private offline session ledger snapshot without reaping deadlines")
+    history.add_argument("--snapshot-dir", required=True, help="Private directory containing only ledger.snapshot.sqlite")
+    history.add_argument("--sha256", required=True, help="Independently recorded snapshot SHA-256")
+    history.add_argument("--realm", required=True, help="Expected realm of the entire snapshot")
+    history.add_argument("--session", help="Include bounded detail for one exact session")
+    history.set_defaults(func=_cmd_inspect_history)
 
     pe = sub.add_parser("export-trust", help="Export trust.json from credentials.db without passkey re-enrollment")
     pe.add_argument("--credentials-db", required=True)
