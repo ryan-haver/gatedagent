@@ -2,6 +2,14 @@
 
 ## Implementation plan
 
+### Destroy step-up follow-up from `11a28b9`
+
+1. Enforce Class D/H2 for the exact destroy effect in the existing immutable table. Leave the other eight at D/H1 or higher. Preserve stricter site floors and reject compiled conflicts. Leave SDK signatures, target scope and deployed policy unchanged.
+2. Verify both signed review and worker comparisons reject H1 destroy evidence and accept matching H2 evidence. Cover a weaker compiled H1 declaration and the stronger site-wide H2 option. Recheck the previous adapter's all-H1 fixture as negative evidence and use a synthetic H2 transcript for the positive case.
+3. Document migration and separate registration requirements. Repeat regression, hygiene and independent review before a local commit. No deployment or live operations.
+
+### Original milestone
+
 Base `398757e`. One local, offline milestone. The existing ordered Class D, H1 minimum and stricter human step-up policy remains in force. No policy exemptions, VMID changes, grants, enrollment, runtime activation, private records, generic command proxy, service or deployment. The site owns its namespace and separate adapter review.
 
 1. Define nine exact operation suffixes for a trusted, explicitly bound namespace. Produce isolated, immutable minimums for the signed review path. Preserve higher minimums. Unknown tools, malformed names and unrelated namespaces cannot pass via the legacy default. No global registry mutation or wildcard registration.
@@ -23,8 +31,11 @@ For a version-pinned disposable full-copy transcript, use one adapter-local map 
 from hitl_core.qemu_v2 import qemu_v2_minimums, check_qemu_v2_review
 
 DOMAIN = "sample"  # deployment-owned constant
-FLOOR = "H1"       # choose H2 for stricter site requirements
+FLOOR = "H1"       # destroy always requires H2
 MINIMUMS = qemu_v2_minimums(DOMAIN, min_tier=FLOOR)
+
+def required_policy(verb):
+    return MINIMUMS[f"{DOMAIN}_qemu_v2_{verb}"]  # unknown verb stops the review
 
 def matches_record(claims, trust, verb, public):
     return check_qemu_v2_review(
@@ -32,13 +43,17 @@ def matches_record(claims, trust, verb, public):
     )
 ```
 
-The domain is a lowercase ASCII name of 1–48 characters starting with a letter, with digits and single interior underscores allowed. Pin its worker key in the existing trust bundle. The nine exact suffixes after `sample_qemu_v2_` are `clone_full`, `create_seed`, `stage_seed`, `attach_seed`, `start`, `stop`, `detach_seed`, `remove_seed` and `destroy`. Each entry is Class D with at least H1. H2 floors survive. Conflicting compiled classifications fail closed. The earlier unknown-name fallback cannot establish membership.
+The domain is a lowercase ASCII name of 1–48 characters starting with a letter, with digits and single interior underscores allowed. Pin its worker key in the existing trust bundle. The nine exact suffixes after `sample_qemu_v2_` are `clone_full`, `create_seed`, `stage_seed`, `attach_seed`, `start`, `stop`, `detach_seed`, `remove_seed` and `destroy`. The first eight require Class D/H1 or higher. **Destroy requires Class D/H2** on the signed step and an H2 human approver. An H2 site floor applies to every effect. Conflicting compiled classifications fail closed. The earlier unknown-name fallback cannot establish membership.
+
+For new plans, use the class and tier from `required_policy(verb)` as the minimum before computing any binding or display. An all-H1 transcript from the previous revision fails on destroy. Preserve historical records unchanged. Require fresh, independently reviewed H2 evidence for destroy, including the signed resolution, recomputed digests and separate human decision. Changing only approver metadata cannot upgrade an H1 step. Validate the exact nine names and destroy floor when pinning an SDK release.
 
 For each effect independently reconstruct the seven public fields from the witnessed plan. For example, a synthetic start could have `domain="sample"`, `tool="sample_qemu_v2_start"`, `target_key="sample:slot-a"`, `action_class="D"`, `min_tier="H1"`, `display="Start offline guest in slot A, generation 1"` and `params={"generation": 1}`. Real plans must bind the full identity, intent, before-state, lease, policy revision and expiry. Compare the exact signed display and plan, including ownership, offline restrictions, recovery and expected readback. Never derive expected values from the signed record being tested.
 
 Pass the complete original claims, including steps, terms, epoch and previous grant digest. Require one session per effect, epoch one, no previous grant, zero frozen prefix, zero permitted amendments and zero idle renewals. As in the ledger, an omitted `frozen_prefix_len` means zero. The check recomputes both step and resolution digests and authenticates the worker. It does **not** authenticate a human or check a clock. Independently verify the full grant, realm, freshness, session, terms, approver identity and separation of duties through the existing SDK and adapter. Reject missing records, reused evidence, order changes and inconsistent readbacks across the transcript.
 
 ## Activation gates
+
+Installation alone changes no service registration. A separate site review must cover the broker's exact tool allowlist and proposal roles, portal and ledger review policy, the pinned domain worker and its attestation key, independent H2 human enrollment, target eligibility and the worker's exact handlers. Keep all routes disabled pending qualification.
 
 1. Before any adoption, review the private adapter and trust boundary separately. Require explicit target authorization for every resource, including the template and destination. A NEVER target stops the operation regardless of human tier. No QEMU action is authorized by the generic destructive policy. Never substitute a guest or container verb.
 2. Before enabling any route, enforce the same exact scope at proposal, operator review and ledger acceptance. Inspect the full original session before signing or accepting. Reviewing only pending steps is insufficient. Require a fresh, single-use human decision per effect. A mismatch requires a new review.

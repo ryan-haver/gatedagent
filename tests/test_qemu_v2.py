@@ -58,7 +58,10 @@ def callback(claims):
 def test_exact_local_map():
     before = TOOL_MIN_TIER.copy()
     table = qemu_v2_minimums("site_42")
-    assert table == {f"site_42_qemu_v2_{verb}": ("D", "H1") for verb in VERBS}
+    expected = {f"site_42_qemu_v2_{verb}": ("D", "H1") for verb in VERBS}
+    expected["site_42_qemu_v2_destroy"] = ("D", "H2")
+    assert table == expected
+    assert qemu_v2_minimums("site_42", min_tier="H2") == dict.fromkeys(expected, ("D", "H2"))
     with pytest.raises(TypeError):
         table["extra"] = ("D", "H1")
     assert TOOL_MIN_TIER == before
@@ -72,7 +75,7 @@ def test_invalid_namespace(name):
 
 @pytest.mark.parametrize("verb", VERBS)
 def test_one_human_effect_only(record, verb):
-    claims, trust, pins = record(verb)
+    claims, trust, pins = record(verb, tier="H2" if verb == "destroy" else "H1")
     public = pins["expected"]
     tool = public["tool"]
     assert check_qemu_v2_review(claims, trust, **pins)
@@ -95,6 +98,19 @@ def test_reject_even_when_worker_signed(record, changes):
     public = pins["expected"]
     assert not check_qemu_v2_review(claims, trust, **pins)
     assert not check_qemu_v2_worker(public["tool"], public["params"], callback(claims), trust, **pins)
+
+
+@pytest.mark.parametrize("signed,approver", [("H1", "H1"), ("H1", "H2"), ("H2", "H1")])
+def test_destroy_requires_both_signed_step_and_approver_at_h2(record, signed, approver):
+    claims, trust, pins = record("destroy", tier=signed)
+    public = pins["expected"]
+    tool = public["tool"]
+    context = callback(claims)
+    context["_verified_grant_meta"]["approver_tier"] = approver
+    with patch.dict(TOOL_MIN_TIER, {tool: ("D", "H1")}):
+        assert qemu_v2_minimums("sample", min_tier="H1")[tool] == ("D", "H2")
+        assert check_qemu_v2_review(claims, trust, **pins) is (signed == "H2")
+        assert not check_qemu_v2_worker(tool, public["params"], context, trust, **pins)
 
 
 def test_stronger_floor(record):

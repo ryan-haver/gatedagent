@@ -18,7 +18,7 @@ _PUBLIC_FIELDS = {"domain", "tool", "target_key", "action_class", "min_tier", "d
 
 
 def qemu_v2_minimums(namespace: str, *, min_tier: str = "H1") -> Mapping[str, tuple[str, str]]:
-    """Bind a trusted adapter domain locally. Never register tools on import."""
+    """Bind a trusted domain locally. Destroy always requires a signed H2 step."""
     if (not isinstance(namespace, str) or not 1 <= len(namespace) <= 48
             or not re.fullmatch(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*", namespace)
             or min_tier not in _HUMAN):
@@ -26,7 +26,7 @@ def qemu_v2_minimums(namespace: str, *, min_tier: str = "H1") -> Mapping[str, tu
     result = {}
     for verb in VERBS:
         tool = f"{namespace}_qemu_v2_{verb}"
-        floor = min_tier
+        floor = "H2" if verb == "destroy" else min_tier
         if tool in TOOL_MIN_TIER:
             action, existing = TOOL_MIN_TIER[tool]
             if action != "D" or existing not in _HUMAN:
