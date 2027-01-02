@@ -164,6 +164,45 @@ All reviews carry UNQUALIFIED_SITE and EFFECTIVE_POLICY_UNVERIFIED. Additional h
 
 **Failed reads.** A raised `Hold` returns no partial review. For SITE_TRANSPORT, SITE_STATUS or SITE_CORRELATION check the synthetic callback and request identity. For PAGE_CONTEXT, INCOMPLETE_PAGE or SITE_READ_LIMIT inspect pagination and size limits. For VERSION_MISMATCH, shape errors or unknown fields preserve the input and stop. For SITE_DRIFT reconcile the two samples before repeating the entire exercise. Never drop a row, substitute an empty response, combine partial passes or convert the report into worker evidence.
 
+### Advisory for a legacy list and detail catalog
+
+Use `hitl_mcp_proxy.unifi_advisory.classify(raw)` to count **invented feature summaries only**. This is a local vocabulary for studying gaps when separate ordering and dependency methods are absent. It makes no claim about the wire format or behavior of any provider. There is no collector, converter, site input, MCP route, grant or worker configuration. Never include live records, names, addresses, group identifiers, URLs, credentials or site topology.
+
+Run `python -B -m pytest tests/test_unifi_advisory.py`. From a checkout with test dependencies available, the synthetic builder demonstrates the distinction between explicit empty, unknown and missing self-pairs.
+
+```python
+import json
+import sys
+sys.path.insert(0, "tests")
+from hitl_mcp_proxy.unifi_advisory import classify
+from test_unifi_advisory import exercise
+
+result = classify(json.dumps(exercise()).encode())
+assert result["mode"] == "advisory_only"
+assert result["status"] == "HOLD" and result["grantable"] is False
+assert result["address_occupancy"] == "UNKNOWN"
+assert result["pairs"]["self"] == dict(expected=3, empty=1, unknown=1, unobserved=1, nonempty=0)
+print(result["coverage"], result["gaps"])
+```
+
+The input is one UTF-8 JSON object of at most four MiB with exactly these fields.
+
+| Field | Invented shape |
+|---|---|
+| contract | `synthetic-list-detail-advisory-1` |
+| capabilities | Distinct offered operations from `network_list network_detail zone_list pair_list policy_list policy_detail`. Pair observations describe coverage only. |
+| evidence | One state per operation above, plus `effective_order` and `references`. An unavailable method requires UNAVAILABLE and zero sampled records. For an offered method use OBSERVED or PARTIAL with records, otherwise MISSING, UNKNOWN or OBSERVED_EMPTY. For effective order and references use UNAVAILABLE, UNKNOWN, MISSING, PARTIAL or OBSERVED_EMPTY. All leave the respective evidence incomplete. |
+| zones | Number of observed synthetic zone slots, 0–32. Zone numbers range from 1 through this count. Zero slots cannot establish full coverage. |
+| pairs | Unique directed records with `source destination state`. Both slots are required. EMPTY means an explicit empty observation for this pair. NONEMPTY and UNKNOWN are distinct. Omission is unobserved. No rule, list index or missing observation counts as an empty pair. |
+| networks | Up to 256 records with `slot listed detailed kind default zone`. Kind is LAN, VLAN_ONLY, WAN, VPN, OTHER or UNKNOWN. Default is a separate boolean or UNKNOWN. Zone is a slot, NONE or UNKNOWN. |
+| policies | Up to 1,024 records with `slot listed detailed source destination enabled family action selectors`. Source and destination are zone slots or UNKNOWN. Enabled is boolean or UNKNOWN. Family is IPV4, IPV6, BOTH or UNKNOWN. Action is ALLOW, BLOCK, REJECT, OTHER or UNKNOWN. |
+
+Use a unique positive integer slot per network or policy within the respective bound. The booleans listed and detailed identify which samples contained that slot. At least one must be true. Missing or extra detail records are counted independently. Policies, including disabled policies, cannot contradict an explicitly empty directed pair.
+
+Each policy has 0–32 selector occurrences. An empty list describes an observed zone-only shape. Use an explicit UNKNOWN item when the scope is unknown. Each item has only `kind` from GROUP, NETWORK, ANY, PORT, PROTOCOL, STATE, OTHER or UNKNOWN. A CIDR item instead has `kind="CIDR"`, family IPV4 or IPV6 and an integer prefix within that family's width. A single-family rule must match its prefixes. No address is accepted. The /32 and /128 lengths count as host selectors. Shorter prefixes, including /0, count as broader scope. Neither host selectors nor broader scopes or group references establish address occupation or group contents.
+
+The aggregate report returns sorted capabilities, evidence, coverage counts, self and cross pair totals, network and policy counts, selector occurrences, distinct policies per selector feature and gap codes. Absent histogram keys have zero occurrences. NON_SIMPLE counts policies with at least one selector feature. For example, two GROUP occurrences on one rule contribute two occurrences and one affected policy. No row, slot identifier or address is returned. Unknown categories, extra fields, duplicate keys or slots, inconsistent declarations and out-of-range inputs raise `Hold` without a partial result. An explicitly empty matrix still leaves order, dependencies and address occupancy unresolved. Neither input nor output is accepted as a replay or observation.
+
 ### Interrupted replay recovery
 
 Run `python -B -m pytest tests/test_unifi_recovery.py` in the isolated development environment. This is a library-only rehearsal using synthetic time. The normalized fixture CLI remains a separate single check. The replay test uses independent processes, a disposable SQLite model and synthetic controller captures. The observer opens an existing store only. It has no ledger client, signing key, RPC method or controller connection.

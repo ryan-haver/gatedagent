@@ -92,6 +92,21 @@ Base `723c128` remains available for independent testing. One local public miles
 
 Review amendments. Require exact limits and full intermediate pages. Bound every response, each pass and request count. Extract shared detail checks without weakening qualification's empty-reference requirement. Validate private prefixes and inter-network overlaps. Bind the full ordered request and response stream to both samples. Test sanitized callback failures, wrong correlation, late failure, unprojected drift and worker rejection with matching hashes.
 
+## Legacy list and detail capability advisory
+
+Keep `6657111` and every worker pin unchanged. One separate local milestone. Invent a small synthetic vocabulary exclusively for offline gap analysis. No private records, identifiers, addresses, names, topology or provider payloads. No live reads, transport, credentials, MCP change, worker route, deployment or publication.
+
+1. Review the contract independently before implementation. Add `unifi_advisory.classify(raw)` using the existing bounded, duplicate-key rejecting JSON reader and hold codes. Require a distinct envelope with explicit synthetic list and detail capabilities, network options, zone slot count, observed directed pairs, policy features, and missing or partial order and reference evidence. Reject extra fields, unknown vocabulary, duplicate slots, invalid cross-references and contradictory capabilities.
+2. Count default, LAN, VLAN-only, WAN and VPN options independently. Keep missing detail visible. Distinguish missing self pairs from other missing directions. Never infer pair coverage from rules. Count enabled and disabled, IPv4, IPv6, dual family, REJECT, non-simple selectors, group references and host versus broader prefix lengths. Include explicit unknown markers. Compute aggregates only. Neither rule indices nor pair or list coverage establish effective order or complete dependencies.
+3. Return an advisory-only HOLD with no grant eligibility, even for the simplest complete matrix. Keep this source separate from diagnostic, replay, site and qualification contracts. Exercise both input and output against existing worker refusals and strict decoding. Test missing evidence, limits, malformed and mixed inputs, collisions and deterministic summaries.
+4. Document the invented contract and integration limits, review before commit, recheck findings, run regression and public hygiene, then hand off the reviewed local revision. Await separate authorization and evidence for any further source support.
+
+Review amendments. Keep catalog declarations distinct from observed coverage, including partial and observed-empty samples. Preserve list-only and detail-only slots. Separate default status from network kind. Require explicit unknowns and bounded slots, pairs and selectors. Count policy incidence separately from selector occurrences, with explicit prefix family and host widths. Test deterministic aggregates and refusal by all existing readers.
+
+Pair examples must distinguish explicit empty observations from unknown or unobserved self-pairs. Reject empty-pair claims contradicted by listed rules. Selector coverage never establishes address occupancy.
+
+Precommit amendment. An explicit IPv6 host or broader IPv6 prefix requires an IPv6 scope warning even when its policy family is unknown. Preserve that unknown declaration and the separate occupancy hold.
+
 ## Explicit exclusions
 
 DHCP and port/trunk changes, host bridge changes, NAT, WAN, cross-site administration, DNS, offsite access, device enrollment, app permissions, general rule editing, arbitrary destination ports, system zone changes and wholesale restore remain unavailable. No guest is connected by this module. Main application attachments require new review. The independent recovery supervisor is a fixture interface, not an installed timer. A real supervisor must be demonstrated independently of the controller and broker before any live qualification.
