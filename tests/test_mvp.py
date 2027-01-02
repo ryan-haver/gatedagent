@@ -49,7 +49,7 @@ def test_provider_keys_and_identity():
 
 
 @pytest.fixture
-def pilot(portal, tmp_path, monkeypatch):
+def pilot_with_ledger(portal, tmp_path, monkeypatch):
     app, get = portal
     host = app.policy.portal_fqdn
     origin = "https://" + host
@@ -130,11 +130,16 @@ def pilot(portal, tmp_path, monkeypatch):
         return decide("finish", row, assertion=auth.assert_challenge(options["challenge"]))
 
     try:
-        yield agent, review, approve, decide, proxy, operations, trust_path, get
+        yield (agent, review, approve, decide, proxy, operations, trust_path, get), ledger
     finally:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+@pytest.fixture
+def pilot(pilot_with_ledger):
+    return pilot_with_ledger[0]
 
 
 def step(build):

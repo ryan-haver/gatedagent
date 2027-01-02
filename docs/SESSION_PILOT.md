@@ -96,6 +96,8 @@ The pilot unit sets `HITL_LEDGER_SOCK=/run/gatedagent-ledger/ledger.sock` and `H
 
 ## Recovery
 
+Check the exact attempt status before following a readback prompt. For `RESERVED` with no deliverable journal record, preserve the hold. The worker readback procedure below applies only to `STARTED` or `OUTCOME_UNKNOWN`. See [terminal sessions and unresolved reservations](TERMINAL_SESSIONS.md).
+
 Use the attempt status and outcome alongside the session state. A successful late operation can coexist with a revoked session. For `DELIVERY_DEFERRED` wait until the indicated Unix time before asking for reconciliation. For `LEDGER_COMPLETION_PENDING` restore connectivity and reconcile. Neither outcome permits a second run. A confirmed failure or drift can require a fresh amendment and review. An unknown effect requires independent observation. Never infer success or failure solely from the cursor.
 
 - On transport interruption or unknown effect, stop. Inspect change_status. Use change_reconcile_step with cs_id and step to redeliver stored completions. Restarting a worker with its original database also attempts redelivery. Neither action repeats a mutation.
